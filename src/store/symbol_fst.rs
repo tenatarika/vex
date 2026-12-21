@@ -159,33 +159,35 @@ impl<'a> SymbolFstReader<'a> {
     /// Search with fuzzy fallback: exact → prefix → Levenshtein.
     /// Returns (indices, was_fuzzy).
     pub fn search_with_fallback(&self, query: &str, limit: usize) -> (Vec<u32>, bool) {
-        // Exact match
-        let exact = self.find(query);
+        self.search_candidates(query, limit, false)
+    }
+
+    /// Keep every posting for the last selected name so callers can rank
+    /// definitions without depending on their order in the index.
+    pub(crate) fn search_candidate_groups(&self, query: &str, limit: usize) -> (Vec<u32>, bool) {
+        self.search_candidates(query, limit, true)
+    }
+
+    fn search_candidates(
+        &self,
+        query: &str,
+        limit: usize,
+        keep_complete_names: bool,
+    ) -> (Vec<u32>, bool) {
+        let mut exact = self.find(query);
         if !exact.is_empty() {
-            return (exact.into_iter().take(limit).collect(), false);
+            if !keep_complete_names {
+                exact.truncate(limit);
+            }
+            return (exact, false);
+        }
+        if limit == 0 {
+            return (Vec::new(), false);
         }
 
-        // Prefix match.
-        //
-        // The cap is checked *before* the push, not after. Checking after only
-        // stops once the budget is already exceeded, which is how `limit == 0`
-        // — reachable, `--limit` takes any `usize` — returned one row instead
-        // of none.
-        let prefix_results = self.find_by_prefix(query);
-        let mut all: Vec<u32> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        'prefix: for (_name, indices) in prefix_results {
-            for idx in indices {
-                if all.len() >= limit {
-                    break 'prefix;
-                }
-                if seen.insert(idx) {
-                    all.push(idx);
-                }
-            }
-        }
-        if !all.is_empty() {
-            return (all, false);
+        let prefix = collect_candidates(self.find_by_prefix(query), limit, keep_complete_names);
+        if !prefix.is_empty() {
+            return (prefix, false);
         }
 
         // Fuzzy fallback. The adaptive distance is a *ceiling*, not the first
@@ -204,34 +206,15 @@ impl<'a> SymbolFstReader<'a> {
         // really is two edits out now pays both DFAs, measured at ~8 % slower,
         // and a true miss is a wash.
         let ceiling = fuzzy_distance(query);
-        let mut fuzzy_results = Vec::new();
         for distance in 1..=ceiling {
-            fuzzy_results = self.find_fuzzy(query, distance, limit);
-            if !fuzzy_results.is_empty() {
-                break;
+            let fuzzy = self.find_fuzzy(query, distance, limit);
+            if !fuzzy.is_empty() {
+                let indices = collect_candidates(fuzzy, limit, keep_complete_names);
+                let was_fuzzy = !indices.is_empty();
+                return (indices, was_fuzzy);
             }
         }
-        // Same before-the-push cap as the prefix rung. The inner `break` this
-        // replaces only ever left the *inner* loop, so it read as a full stop
-        // while the outer one kept going — harmless in practice only because
-        // `find_fuzzy` stops collecting names the moment its own running total
-        // reaches `limit`, which puts the crossing inside the last name it
-        // returns. Relying on that invariant across two functions is not worth
-        // the line it saves.
-        let mut fuzzy_all: Vec<u32> = Vec::new();
-        seen.clear();
-        'fuzzy: for (_name, indices) in fuzzy_results {
-            for idx in indices {
-                if fuzzy_all.len() >= limit {
-                    break 'fuzzy;
-                }
-                if seen.insert(idx) {
-                    fuzzy_all.push(idx);
-                }
-            }
-        }
-        let was_fuzzy = !fuzzy_all.is_empty();
-        (fuzzy_all, was_fuzzy)
+        (Vec::new(), false)
     }
 
     fn read_posting_list(&self, offset: u64) -> Vec<u32> {
@@ -325,6 +308,32 @@ fn fuzzy_automaton(key: &str, distance: u32) -> Option<Arc<fst::automaton::Leven
     let built = Levenshtein::new(key, distance).ok().map(Arc::new);
     *slot = Some((key.to_owned(), distance, built.clone()));
     built
+}
+
+fn collect_candidates(
+    groups: Vec<(String, Vec<u32>)>,
+    limit: usize,
+    keep_complete_names: bool,
+) -> Vec<u32> {
+    let mut indices = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, postings) in groups {
+        let remaining = if keep_complete_names {
+            postings.len()
+        } else {
+            limit - indices.len()
+        };
+        indices.extend(
+            postings
+                .into_iter()
+                .filter(|&idx| seen.insert(idx))
+                .take(remaining),
+        );
+        if indices.len() >= limit {
+            break;
+        }
+    }
+    indices
 }
 
 /// Adaptive Levenshtein distance: short queries get distance 1, longer get 2.

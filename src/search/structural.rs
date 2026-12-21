@@ -7,12 +7,7 @@ use crate::store::reader::IndexReader;
 pub fn search_with_fuzzy(reader: &IndexReader, query: &str, limit: usize) -> Vec<SearchResult> {
     if let Some(fst_reader) = reader.symbol_fst_reader() {
         let (indices, was_fuzzy) = fst_reader.search_with_fallback(query, limit);
-        let match_type = if was_fuzzy {
-            MatchType::Fuzzy
-        } else {
-            MatchType::Structural
-        };
-        indices_to_results(reader, &indices, match_type)
+        fallback_results(reader, &indices, was_fuzzy)
     } else {
         let inverted = crate::store::inverted::InvertedIndex::from_reader(reader);
         let indices = inverted.search(query, limit);
@@ -21,7 +16,8 @@ pub fn search_with_fuzzy(reader: &IndexReader, query: &str, limit: usize) -> Vec
 }
 
 /// Candidate cap [`search_ranked`] applies to prefix / fuzzy fallbacks
-/// (never below the caller's limit). Exact-name hits are never capped.
+/// (never below the caller's limit). The final matching name can exceed the
+/// cap so all its definitions can be ranked. Exact-name hits are never capped.
 /// Cutting to the caller's limit *before* the rerank made a 1-result lookup
 /// return the first posting in index order — filesystem walk (`readdir`)
 /// order — so the same tree resolved differently on NTFS than on
@@ -33,8 +29,8 @@ pub const RERANK_POOL: usize = 64;
 ///
 /// 1. An exact (case-insensitive) name hit takes **every** posting for the
 ///    name — a capped pool would be the first N in walk order for names
-///    like `new` with hundreds of definitions. Otherwise fall back to
-///    [`search_with_fuzzy`] capped at `pool` (prefix / fuzzy fallbacks).
+///    like `new` with hundreds of definitions. Prefix and fuzzy fallbacks
+///    stop after the name whose postings reach `pool`.
 /// 2. Sort into canonical `(lowercased name, path, line)` order. The
 ///    lowercased name is the FST key, so prefix / fuzzy candidates keep
 ///    their name order; the path / line part replaces index order inside a
@@ -47,17 +43,23 @@ pub fn search_ranked(
     pool: usize,
     ctx: &crate::search::rerank::RerankContext<'_>,
 ) -> Vec<SearchResult> {
-    let exact = reader
-        .symbol_fst_reader()
-        .map(|fst| fst.find(query))
-        .unwrap_or_default();
-    let mut candidates = if exact.is_empty() {
-        search_with_fuzzy(reader, query, pool)
+    let mut candidates = if let Some(fst) = reader.symbol_fst_reader() {
+        let (indices, was_fuzzy) = fst.search_candidate_groups(query, pool);
+        fallback_results(reader, &indices, was_fuzzy)
     } else {
-        indices_to_results(reader, &exact, MatchType::Structural)
+        search_with_fuzzy(reader, query, pool)
     };
     candidates.sort_by_cached_key(|r| (r.name.to_lowercase(), r.path.clone(), r.line));
     crate::search::rerank::rerank(query, ctx, candidates)
+}
+
+fn fallback_results(reader: &IndexReader, indices: &[u32], was_fuzzy: bool) -> Vec<SearchResult> {
+    let match_type = if was_fuzzy {
+        MatchType::Fuzzy
+    } else {
+        MatchType::Structural
+    };
+    indices_to_results(reader, indices, match_type)
 }
 
 fn indices_to_results(
@@ -169,6 +171,26 @@ mod tests {
         assert_eq!(test_first.len(), RERANK_POOL + 7);
         assert_eq!(test_first[0].1, "src/lib.rs");
         assert_eq!(test_first, prod_first);
+    }
+
+    #[test]
+    fn fallback_ranks_every_posting_for_the_name_at_the_pool_boundary() {
+        let mut files: Vec<_> = (0..RERANK_POOL)
+            .map(|i| def(&format!("tests/t{i:03}.rs"), "fetch_alpha_fn"))
+            .collect();
+        files.push(def("src/lib.rs", "fetch_alpha_fn"));
+        files.push(def("src/other.rs", "fetch_alpha_gn"));
+
+        for query in ["fetch_", "fetch_alpha_hn"] {
+            let forward = ranked(&files, query, RERANK_POOL);
+            files.reverse();
+            let reversed = ranked(&files, query, RERANK_POOL);
+            files.reverse();
+
+            assert_eq!(forward.len(), RERANK_POOL + 1, "{query}");
+            assert_eq!(forward[0].1, "src/lib.rs", "{query}");
+            assert_eq!(forward, reversed, "{query}");
+        }
     }
 
     #[test]

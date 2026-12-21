@@ -152,3 +152,8 @@ doc = false
 
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "fuzz_ranked_fallback"
+path = "fuzz_targets/fuzz_ranked_fallback.rs"
+doc = false
