@@ -786,6 +786,11 @@ pub fn body_tokens_path(project_root: &std::path::Path) -> PathBuf {
     index_dir(project_root).join("index.bodytokens")
 }
 
+/// Documentation sidecar in symbol index order, used by incremental rebuilds.
+pub(crate) fn symbol_docs_path(project_root: &Path) -> PathBuf {
+    index_dir(project_root).join("symbol-docs.vext")
+}
+
 /// Full path to the bloom-filter sidecar (v1.12.0 T4). Lives next to
 /// `index.vex` like the HNSW sidecar; absence is a valid state
 /// (`SymbolBloom::load` returns `Ok(None)` and callers fall back to

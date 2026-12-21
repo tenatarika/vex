@@ -10,7 +10,10 @@
 //! "unchanged" symbol would appear as `removed → re-added` when diffing
 //! the old hash set against the recomputed one.
 //!
-//! Lives at `<index_dir>/index.bodytokens`. Absence is a valid cold-start
+//! Symbol documentation uses the same records with magic `VEXD` and two
+//! additional little-endian u64 header fields after count: an index generation
+//! binding and a checksum of the encoded records.
+//! Body tokens live at `<index_dir>/index.bodytokens`. Absence is a valid cold-start
 //! state for pre-v1.15 indexes — the loader returns an empty `Vec` and
 //! `reconstruct_unchanged` falls back to `body_tokens: None` (the
 //! pre-existing behaviour). Format mismatch on load → bail; caller
@@ -32,13 +35,15 @@
 //! `hash_index::MAX_COUNT` so a crafted sidecar can't trigger a huge
 //! allocation before the body-read fails.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 const MAGIC: &[u8; 4] = b"VEXT";
 const VERSION: u32 = 1;
+const DOCS_MAGIC: &[u8; 4] = b"VEXD";
+const DOCS_HEADER_BYTES: usize = HEADER_BYTES as usize + 16;
 
 /// Bound on the count field. Mirrors `hash_index::MAX_COUNT` — past
 /// 10M symbols a body-tokens sidecar would be ~10 MB even at the lower
@@ -68,6 +73,23 @@ const MAX_RECORD_BYTES: u64 = 4 + MAX_BYTE_LEN as u64;
 /// Atomic save: write to `.tmp`, then rename. Same convention as
 /// `hash_index::save` and `embed::cache::EmbedCache::save`.
 pub fn save(path: &Path, records: &[Option<String>]) -> Result<()> {
+    save_records(path, records, None)
+}
+
+#[doc(hidden)]
+pub fn save_docs(
+    path: &Path,
+    records: &[Option<String>],
+    reader: &super::reader::IndexReader,
+) -> Result<()> {
+    anyhow::ensure!(
+        records.len() == reader.symbol_count(),
+        "documentation count mismatch"
+    );
+    save_records(path, records, Some(reader.documentation_binding()?))
+}
+
+fn save_records(path: &Path, records: &[Option<String>], binding: Option<u64>) -> Result<()> {
     anyhow::ensure!(
         records.len() <= MAX_COUNT as usize,
         "body_tokens count exceeds MAX_COUNT: {} > {}",
@@ -94,9 +116,13 @@ pub fn save(path: &Path, records: &[Option<String>]) -> Result<()> {
     // issued two `write_all` syscalls per record — two per indexed symbol, for
     // a payload that is a few hundred bytes each. Byte-for-byte the same file.
     let mut out: Vec<u8> = Vec::with_capacity(12 + records.len() * 24);
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(if binding.is_some() { DOCS_MAGIC } else { MAGIC });
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+    if let Some(binding) = binding {
+        out.extend_from_slice(&binding.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+    }
     for r in records {
         match r {
             None => out.extend_from_slice(&NONE_SENTINEL.to_le_bytes()),
@@ -108,10 +134,27 @@ pub fn save(path: &Path, records: &[Option<String>]) -> Result<()> {
         }
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    let mut write = || -> Result<()> {
+        if binding.is_some() {
+            let checksum = xxhash_rust::xxh3::xxh3_64(&out[DOCS_HEADER_BYTES..]);
+            out[DOCS_HEADER_BYTES - 8..DOCS_HEADER_BYTES].copy_from_slice(&checksum.to_le_bytes());
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&out)?;
+            file.sync_all()?;
+        } else {
+            std::fs::write(&tmp, &out)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        if binding.is_some() {
+            std::fs::File::open(path.parent().context("missing documentation directory")?)?
+                .sync_all()?;
+        }
+        Ok(())
+    };
+    if let Err(e) = write() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("rename {} → {}", tmp.display(), path.display()));
+        return Err(e).with_context(|| format!("publish {}", path.display()));
     }
     Ok(())
 }
@@ -121,13 +164,32 @@ pub fn save(path: &Path, records: &[Option<String>]) -> Result<()> {
 /// Callers that want "absence ≡ legacy index" semantics should check
 /// `path.exists()` first.
 pub fn load(path: &Path) -> Result<Vec<Option<String>>> {
+    load_records(path, None)
+}
+
+pub(crate) fn load_docs(
+    path: &Path,
+    index: &super::reader::IndexReader,
+) -> Result<Vec<Option<String>>> {
+    load_records(
+        path,
+        Some((index.documentation_binding()?, index.symbol_count())),
+    )
+}
+
+fn load_records(path: &Path, expected: Option<(u64, usize)>) -> Result<Vec<Option<String>>> {
     // Header first: magic, version, count — validated before a single record
     // byte is read. The body read is then bounded by what `count` claims, so a
     // corrupt file costs what it says it is, not what it weighs. Records are
     // parsed from that buffer through a `Cursor`, which is why the loop below
     // is the original streaming reader with its `read_exact` calls intact —
     // they are memory copies now, not syscalls.
-    let mut reader = crate::util::sidecar::SidecarReader::open(path, MAGIC)
+    let magic = if expected.is_some() {
+        DOCS_MAGIC
+    } else {
+        MAGIC
+    };
+    let mut reader = crate::util::sidecar::SidecarReader::open(path, magic)
         .with_context(|| format!("body_tokens sidecar at {}", path.display()))?;
     let header = reader.take_header(8).context("read header")?;
     let version = u32::from_le_bytes(header[0..4].try_into().expect("4 bytes"));
@@ -139,14 +201,36 @@ pub fn load(path: &Path) -> Result<Vec<Option<String>>> {
         anyhow::bail!("body_tokens count absurd: {} > {}", count, MAX_COUNT);
     }
 
-    let bytes = reader.finish(count as u64 * MAX_RECORD_BYTES)?;
+    let (header_bytes, checksum) = if let Some((binding, expected_count)) = expected {
+        anyhow::ensure!(
+            count as usize == expected_count,
+            "documentation count mismatch"
+        );
+        let extra = reader.take_header(16)?;
+        let stored_binding = u64::from_le_bytes(extra[..8].try_into().expect("8 bytes"));
+        anyhow::ensure!(
+            stored_binding == binding,
+            "documentation index generation mismatch"
+        );
+        let checksum = u64::from_le_bytes(extra[8..].try_into().expect("8 bytes"));
+        (DOCS_HEADER_BYTES, Some(checksum))
+    } else {
+        (HEADER_BYTES as usize, None)
+    };
+    let bytes = reader.finish(count as u64 * MAX_RECORD_BYTES + u64::from(checksum.is_some()))?;
+    if let Some(checksum) = checksum {
+        anyhow::ensure!(
+            xxhash_rust::xxh3::xxh3_64(&bytes[header_bytes..]) == checksum,
+            "documentation checksum mismatch"
+        );
+    }
     let mut file = std::io::Cursor::new(bytes.as_slice());
-    file.set_position(HEADER_BYTES);
+    file.set_position(header_bytes as u64);
 
     // `count` is only bounded by MAX_COUNT, far above what any real file holds.
     // Size the allocation against the bytes actually present — a record cannot
     // be shorter than its length prefix.
-    let remaining = bytes.len().saturating_sub(HEADER_BYTES as usize);
+    let remaining = bytes.len().saturating_sub(header_bytes);
     let mut records: Vec<Option<String>> =
         Vec::with_capacity((count as usize).min(remaining / 4 + 1));
     for i in 0..count {
@@ -167,6 +251,12 @@ pub fn load(path: &Path) -> Result<Vec<Option<String>>> {
         let s = String::from_utf8(buf)
             .with_context(|| format!("body_tokens[{i}] is not valid UTF-8"))?;
         records.push(Some(s));
+    }
+    if checksum.is_some() {
+        anyhow::ensure!(
+            file.position() == bytes.len() as u64,
+            "trailing documentation bytes"
+        );
     }
     Ok(records)
 }

@@ -420,7 +420,12 @@ fn reconstructed_ref_context_has_no_observable_loss() {
 
 #[test]
 fn current_revision_marker_is_invalidated_before_partial_commit() {
-    for temp_name in ["index.vex.tmp", "manifest.json.tmp", "index.state.tmp"] {
+    for temp_name in [
+        "index.vex.tmp",
+        "manifest.json.tmp",
+        "index.state.tmp",
+        "symbol-docs.tmp",
+    ] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("src")).unwrap();

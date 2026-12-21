@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Preserve documentation for unchanged symbols when `vex update` rebuilds BM25.
+
 - Extract Python body docstrings and retain leading documentation across
   multiline attributes and C++ preprocessor conditionals. Index Lua and SQL
   `--` line comments as symbol documentation.

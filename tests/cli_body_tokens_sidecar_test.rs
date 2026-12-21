@@ -163,3 +163,67 @@ fn find_bool_field(v: &serde_json::Value, key: &str) -> Option<bool> {
         _ => None,
     }
 }
+
+#[test]
+fn incremental_update_keeps_bm25_documentation_for_unchanged_files() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join(".vex.toml"), "local_cache = true\n").unwrap();
+    std::fs::write(
+        root.join("schema.sql"),
+        "-- Cryptic orchard documentation.\nCREATE TABLE entries (id INTEGER);\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("other.rs"), "pub fn first_revision() {}\n").unwrap();
+    vex_in(root).arg("index").assert().success();
+
+    let assert_documentation_is_searchable = || {
+        let reader =
+            vex::store::reader::IndexReader::open(&root.join(".vex_cache/index.vex")).unwrap();
+        let hits = vex::search::bm25::search(&reader, "cryptic orchard", 10);
+        assert!(hits.iter().any(|hit| hit.name == "entries"), "{hits:?}");
+    };
+
+    assert_documentation_is_searchable();
+    for name in ["second_revision", "third_revision"] {
+        std::fs::write(root.join("other.rs"), format!("pub fn {name}() {{}}\n")).unwrap();
+        vex_in(root).arg("update").assert().success();
+        assert_documentation_is_searchable();
+    }
+
+    // An index built before the sidecar was introduced must be repaired even
+    // when the source files have not changed.
+    let docs = root.join(".vex_cache/symbol-docs.vext");
+    std::fs::remove_file(&docs).unwrap();
+    vex_in(root).arg("update").assert().success();
+    assert!(docs.is_file());
+    assert_documentation_is_searchable();
+
+    // Corruption must be repaired even if nothing else changed.
+    for command in ["update", "index"] {
+        let mut damaged = std::fs::read(&docs).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(&docs, &damaged).unwrap();
+        vex_in(root).arg(command).assert().success();
+        assert_ne!(std::fs::read(&docs).unwrap(), damaged);
+        assert_documentation_is_searchable();
+    }
+
+    // The symbol count and order stay the same, but the previous generation
+    // has different documentation and must not be accepted.
+    let stale = std::fs::read(&docs).unwrap();
+    std::fs::write(
+        root.join("schema.sql"),
+        "-- Distant meadow documentation.\nCREATE TABLE entries (id INTEGER);\n",
+    )
+    .unwrap();
+    vex_in(root).arg("update").assert().success();
+    std::fs::write(&docs, &stale).unwrap();
+    vex_in(root).arg("update").assert().success();
+    assert_ne!(std::fs::read(&docs).unwrap(), stale);
+    let reader = vex::store::reader::IndexReader::open(&root.join(".vex_cache/index.vex")).unwrap();
+    assert!(vex::search::bm25::search(&reader, "cryptic orchard", 10).is_empty());
+    assert!(vex::search::bm25::search(&reader, "distant meadow", 10)
+        .iter()
+        .any(|hit| hit.name == "entries"));
+}

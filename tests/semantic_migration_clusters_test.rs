@@ -84,6 +84,13 @@ fn migration_recomputes_default_clusters_once_after_vector_prefix_reorder() {
     drop(before);
     std::fs::remove_file(config::index_dir(&root).join("index.parse-revision")).unwrap();
 
+    // Make one file ineligible for vector reuse so retained vectors still
+    // force a prefix reorder during the migration.
+    std::fs::write(
+        root.join(sources[0].0),
+        sources[0].1.replace("persisted doc", "changed doc"),
+    )
+    .unwrap();
     let opts = IndexOptions::default();
     pipeline::update(&root, opts, "different-configured-model", &[]).unwrap();
 

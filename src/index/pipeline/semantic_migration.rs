@@ -7,7 +7,7 @@ use crate::store::reader::IndexReader;
 
 pub(super) struct MigrationVector {
     symbol: ParsedSymbol,
-    context: String,
+    context: Option<String>,
     hash: u64,
     vector: Vec<f32>,
 }
@@ -22,6 +22,7 @@ pub(super) fn collect_migration_vectors(
     manifest: &Manifest,
     changed: &HashSet<&str>,
     body_tokens: Option<&[Option<String>]>,
+    docs: Option<&[Option<String>]>,
     hash_path: &Path,
 ) -> Option<(String, HashMap<String, Vec<MigrationVector>>)> {
     let id = manifest.embedder_id.as_deref()?;
@@ -30,9 +31,11 @@ pub(super) fn collect_migration_vectors(
         return None;
     }
     let budget = crate::embed::embedder_char_budget(id)?;
-    let bodies = body_tokens?;
-    let hashes = crate::search::hash_index::load(hash_path).ok()?;
-    if bodies.len() != reader.symbol_count() || hashes.len() != reader.symbol_count() {
+    let (hashes, mapping_bound) =
+        crate::search::hash_index::load_with_mapping_status(hash_path, reader).ok()?;
+    let defer_context = docs.is_none() && mapping_bound;
+    let bodies = body_tokens.filter(|records| records.len() == reader.symbol_count());
+    if !defer_context && bodies.is_none() {
         return None;
     }
 
@@ -57,24 +60,30 @@ pub(super) fn collect_migration_vectors(
             kind: SymbolKind::try_from(record.kind).ok()?,
             line: record.line as usize,
             signature: (!signature.is_empty()).then(|| signature.to_string()),
-            // SymbolRecord does not persist docs; a context mismatch declines this file.
-            doc: None,
-            body_tokens: bodies[i].clone(),
+            doc: docs.and_then(|records| records.get(i)).cloned().flatten(),
+            body_tokens: bodies.and_then(|records| records[i].clone()),
         };
-        let context = crate::embed::build_context(
-            symbol.kind.as_str(),
-            &symbol.name,
-            path,
-            symbol.signature.as_deref(),
-            None,
-            symbol.body_tokens.as_deref(),
-            budget,
-        );
-        if crate::embed::cache::context_hash(id, &context) != hash {
-            invalid_files.insert(path.to_string());
-            files.remove(path);
-            continue;
-        }
+        let context = if defer_context {
+            // The bound hash proves which stored vector the fresh context
+            // must match. Defer this check until reparsing restores the docs.
+            None
+        } else {
+            let context = crate::embed::build_context(
+                symbol.kind.as_str(),
+                &symbol.name,
+                path,
+                symbol.signature.as_deref(),
+                symbol.doc.as_deref(),
+                symbol.body_tokens.as_deref(),
+                budget,
+            );
+            if crate::embed::cache::context_hash(id, &context) != hash {
+                invalid_files.insert(path.to_string());
+                files.remove(path);
+                continue;
+            }
+            Some(context)
+        };
         files
             .entry(path.to_string())
             .or_default()
@@ -159,7 +168,10 @@ pub(super) fn reuse_migration_vectors(
                 symbol.body_tokens.as_deref(),
                 budget,
             );
-            if context != prior.context
+            if prior
+                .context
+                .as_ref()
+                .is_some_and(|expected| expected != &context)
                 || crate::embed::cache::context_hash(embedder_id, &context) != prior.hash
             {
                 valid = false;
@@ -232,7 +244,7 @@ mod tests {
         MigrationVector {
             hash: crate::embed::cache::context_hash(embedder, &context),
             symbol,
-            context,
+            context: Some(context),
             vector,
         }
     }

@@ -496,6 +496,18 @@ pub(super) fn write_output_locked(
     )
     .context("write index")?;
 
+    // Publish one documentation record per symbol, in the same order as
+    // index.vex. The caller publishes the parse revision only after this
+    // write succeeds, so a failed update is repaired before the next merge.
+    let docs: Vec<_> = parsed
+        .iter()
+        .flat_map(|file| file.symbols.iter().map(|symbol| symbol.doc.clone()))
+        .collect();
+    let published_index = crate::store::reader::IndexReader::open(&index_path)?;
+    crate::store::body_tokens::save_docs(&config::symbol_docs_path(root), &docs, &published_index)
+        .context("write symbol documentation sidecar")?;
+    drop(published_index);
+
     // v1.12.0 T4 — build + persist the bloom sidecar. Failure is
     // non-fatal: callers fall back to direct FST lookups when the
     // sidecar is absent or corrupt, so a write error must not block

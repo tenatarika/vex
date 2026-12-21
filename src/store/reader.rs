@@ -28,6 +28,7 @@ struct LegacyCsr {
 /// Memory-mapped index reader. Zero-copy access to symbols and strings.
 pub struct IndexReader {
     mmap: Mmap,
+    file_stamp: u64,
     /// Lazily built in-memory CSR for v4–v8 callees (`None` means "could
     /// not build", e.g. a corrupt file — distinct from "not yet built").
     legacy_callees_csr: OnceLock<Option<LegacyCsr>>,
@@ -49,8 +50,27 @@ impl IndexReader {
         let mmap = unsafe { Mmap::map(&file) }
             .with_context(|| format!("mmap index file at {}", path.display()))?;
 
+        let mut stamp = xxhash_rust::xxh3::Xxh3Default::new();
+        if let Ok(metadata) = file.metadata() {
+            stamp.update(&metadata.len().to_le_bytes());
+            for timestamp in [metadata.modified(), metadata.created()]
+                .into_iter()
+                .flatten()
+            {
+                if let Ok(elapsed) = timestamp.duration_since(std::time::UNIX_EPOCH) {
+                    stamp.update(&elapsed.as_nanos().to_le_bytes());
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                stamp.update(&metadata.dev().to_le_bytes());
+                stamp.update(&metadata.ino().to_le_bytes());
+            }
+        }
         let reader = Self {
             mmap,
+            file_stamp: stamp.digest(),
             legacy_callees_csr: OnceLock::new(),
             legacy_ref_edges_csr: OnceLock::new(),
             ref_edges_mismatch_warned: AtomicBool::new(false),
@@ -465,6 +485,35 @@ impl IndexReader {
         // Header is #[repr(C)] with fixed layout. The mmap lives as long as &self.
         // File was validated in open() before external callers can use this.
         unsafe { &*(ptr as *const Header) }
+    }
+
+    /// Bind per-symbol documentation to the published file generation and
+    /// ordered symbol and string sections without reading the vectors.
+    pub(crate) fn documentation_binding(&self) -> Result<u64> {
+        let header = self.header();
+        let mut digest = xxhash_rust::xxh3::Xxh3Default::new();
+        digest.update(&self.file_stamp.to_le_bytes());
+        let symbol_end = header
+            .symbols_offset
+            .checked_add(
+                header
+                    .symbol_count
+                    .checked_mul(SymbolRecord::SIZE as u64)
+                    .context("symbol record length overflow")?,
+            )
+            .context("symbol section overflow")?;
+        for (start, end) in [
+            (header.symbols_offset, symbol_end),
+            (header.strings_offset, header.fst_offset),
+        ] {
+            let bytes = self
+                .mmap
+                .get(usize::try_from(start)?..usize::try_from(end)?)
+                .context("documentation binding section out of bounds")?;
+            digest.update(&(bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+        Ok(digest.digest())
     }
 
     /// Get symbol record by index.

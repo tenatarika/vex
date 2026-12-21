@@ -98,6 +98,7 @@ pub(super) fn reconstruct_unchanged(
     changed: &HashSet<&str>,
     deleted: &HashSet<&str>,
     body_tokens_sidecar: Option<&[Option<String>]>,
+    docs: Option<&[Option<String>]>,
     // P4b (`docs/V9-FORMAT.md` §13 R11) — `Some` only when `reader`'s
     // cluster section is COMPUTED. Built by the caller from the SAME
     // `reader` this function receives (asserted at the call site,
@@ -265,7 +266,7 @@ pub(super) fn reconstruct_unchanged(
             kind,
             line: rec.line as usize,
             signature: sig,
-            doc: None,
+            doc: docs.and_then(|records| records.get(i)).cloned().flatten(),
             body_tokens,
         });
         if let Some(vector) = stored_vector {
@@ -1540,8 +1541,14 @@ mod reconstruction_file_order_tests {
         let cluster_reader = reader
             .cluster_section_reader()
             .expect("fixture has a cluster section");
-        let reconstructed =
-            reconstruct_unchanged(&reader, &changed, &deleted, None, Some(&cluster_reader));
+        let reconstructed = reconstruct_unchanged(
+            &reader,
+            &changed,
+            &deleted,
+            None,
+            None,
+            Some(&cluster_reader),
+        );
 
         assert_eq!(
             reconstructed
@@ -1611,7 +1618,7 @@ mod reconstruction_file_order_tests {
         let reader = IndexReader::open(&index_path).expect("open fixture index");
         let changed = HashSet::new();
         let deleted = HashSet::new();
-        let reconstructed = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+        let reconstructed = reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
         assert_eq!(
             reconstructed.parsed_files[0]
                 .symbols
@@ -1756,7 +1763,8 @@ mod reconstruction_file_order_tests {
             let reader = IndexReader::open(&index_path).expect("open corrupted index");
             let changed = HashSet::new();
             let deleted = HashSet::new();
-            let reconstructed = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+            let reconstructed =
+                reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
 
             assert!(!reconstructed.vector_mapping_valid);
             assert!(reconstructed.vectors.is_empty());
@@ -1858,7 +1866,7 @@ mod hierarchy_carry_forward_tests {
 
         let changed: HashSet<&str> = HashSet::new();
         let deleted: HashSet<&str> = HashSet::new();
-        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
 
         let b_file = recon
             .parsed_files
@@ -1909,7 +1917,7 @@ mod hierarchy_carry_forward_tests {
 
         let changed: HashSet<&str> = HashSet::new();
         let deleted: HashSet<&str> = HashSet::new();
-        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
 
         let b_file = recon
             .parsed_files
@@ -1953,7 +1961,7 @@ mod hierarchy_carry_forward_tests {
         let mut changed: HashSet<&str> = HashSet::new();
         changed.insert("b.rs");
         let deleted: HashSet<&str> = HashSet::new();
-        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
 
         assert!(
             recon.parsed_files.iter().all(|f| f.path != "b.rs"),
@@ -1989,7 +1997,7 @@ mod hierarchy_carry_forward_tests {
 
         let changed: HashSet<&str> = HashSet::new();
         let deleted: HashSet<&str> = HashSet::new();
-        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None);
+        let recon = reconstruct_unchanged(&reader, &changed, &deleted, None, None, None);
 
         assert_eq!(recon.parsed_files.len(), 1);
         assert!(recon.parsed_files[0].hierarchy_captures.is_empty());

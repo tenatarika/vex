@@ -144,6 +144,13 @@ pub fn load(path: &Path) -> Result<Vec<u64>> {
 }
 
 pub(crate) fn load_for_hnsw(path: &Path, reader: &IndexReader) -> Result<Vec<u64>> {
+    load_with_mapping_status(path, reader).map(|(hashes, _)| hashes)
+}
+
+pub(crate) fn load_with_mapping_status(
+    path: &Path,
+    reader: &IndexReader,
+) -> Result<(Vec<u64>, bool)> {
     let (_, hashes, digest) = read_sidecar(path)?;
     anyhow::ensure!(
         hashes.len() == reader.symbol_count(),
@@ -155,7 +162,7 @@ pub(crate) fn load_for_hnsw(path: &Path, reader: &IndexReader) -> Result<Vec<u64
             "hash-index symbol mapping mismatch; re-run `vex index --semantic`"
         );
     }
-    Ok(hashes)
+    Ok((hashes, digest.is_some()))
 }
 
 fn read_sidecar(path: &Path) -> Result<(u32, Vec<u64>, Option<u64>)> {

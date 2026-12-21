@@ -221,13 +221,8 @@ fn run_can_skip(manifest: &Manifest, opts: IndexOptions, embedder_id: &str) -> b
 /// nothing else changed. `clusters_full`/`run_can_skip`'s half of R5 is
 /// implemented in [`run_can_skip`] below, not this gate.
 ///
-/// Opens the on-disk index **at most once** (code-review HIGH: the
-/// previous shape opened it twice on this hot path — once here for the
-/// version check, once more in the caller via `existing_symbol_count`
-/// on the skip-return branch). Returns:
-/// - `Ok(Some(symbol_count))` — skip is allowed; `symbol_count` is what
-///   the caller should report (0 when there is no index at all, matching
-///   `existing_symbol_count`'s old fallback).
+/// Opens the on-disk index at most once. Returns:
+/// - `Ok(Some(symbol_count))` — skip is allowed (0 if there is no index).
 /// - `Ok(None)` — do not skip (manifest options don't cover the request,
 ///   or the on-disk version is older than this build's `VERSION`).
 /// - `Err` — the index file exists but failed to open (corrupt). This
@@ -249,7 +244,9 @@ fn try_skip_update(
     }
     let reader = crate::store::reader::IndexReader::open(&index_path)
         .context("open existing index to check update skip eligibility")?;
-    if !parse_revision::is_current(&config::index_dir(root), required_revision) {
+    if !parse_revision::is_current(&config::index_dir(root), required_revision)
+        || crate::store::body_tokens::load_docs(&config::symbol_docs_path(root), &reader).is_err()
+    {
         return Ok(None);
     }
     if required_revision == parse_revision::DART
@@ -354,6 +351,7 @@ fn run_with_lock(
     // index): a missing manifest loads as `Manifest::default()` with an empty
     // file map, which would otherwise diff equal to an empty file list and
     // skip the initial write.
+    let mut docs_repair_vectors = None;
     let manifest_path = config::manifest_path(root);
     let index_path = config::index_path(root);
     if index_path.exists() {
@@ -369,10 +367,31 @@ fn run_with_lock(
                     ))
                 && run_can_skip(&current_manifest, opts, embedder_id)
             {
-                tracing::info!(
-                    "index already built by a concurrent vex instance; skipping rebuild"
-                );
-                return Ok((existing_symbol_count(root)?, false));
+                if let Ok(reader) = crate::store::reader::IndexReader::open(&index_path) {
+                    if crate::store::body_tokens::load_docs(
+                        &config::symbol_docs_path(root),
+                        &reader,
+                    )
+                    .is_ok()
+                    {
+                        tracing::info!(
+                            "index already built by a concurrent vex instance; skipping rebuild"
+                        );
+                        return Ok((reader.symbol_count(), false));
+                    }
+                    if !opts.with_embeddings && !opts.drop_semantic {
+                        let bodies =
+                            crate::store::body_tokens::load(&config::body_tokens_path(root)).ok();
+                        docs_repair_vectors = semantic_migration::collect_migration_vectors(
+                            &reader,
+                            &current_manifest,
+                            &HashSet::new(),
+                            bodies.as_deref(),
+                            None,
+                            &config::hash_index_path(root),
+                        );
+                    }
+                }
             }
         }
     }
@@ -388,34 +407,41 @@ fn run_with_lock(
         refresh_dart_derived_records(root, &mut all_parsed, &hashed.hashes, &mut dart_metadata)?;
     let symbol_count: usize = all_parsed.iter().map(|f| f.symbols.len()).sum();
 
-    let (mut vectors, hashes) = if opts.with_embeddings && symbol_count > 0 {
-        generate_embeddings(
+    let retaining_vectors = docs_repair_vectors.is_some();
+    let mut vector_embedder = embedder_id;
+    let retained_id;
+    let (vectors, hashes) = if let Some((id, old_files)) = docs_repair_vectors {
+        retained_id = id;
+        vector_embedder = &retained_id;
+        let migrated =
+            semantic_migration::reuse_migration_vectors(all_parsed, vector_embedder, old_files);
+        all_parsed = migrated.files;
+        let hashes = if !migrated.vectors.is_empty() && migrated.vectors.len() == symbol_count {
+            compute_hashes_for(&all_parsed, vector_embedder)?
+        } else {
+            Vec::new()
+        };
+        (migrated.vectors, hashes)
+    } else if opts.with_embeddings && symbol_count > 0 {
+        let (mut vectors, hashes) = generate_embeddings(
             &all_parsed,
             embedder_id,
             root,
             opts.device,
             opts.gpu_explicit,
-        )?
+        )?;
+        for vector in &mut vectors {
+            crate::search::semantic::normalize_in_place(vector);
+        }
+        (vectors, hashes)
     } else {
         (Vec::new(), Vec::new())
     };
-    // v1.13 P5: L2-normalize at write time. Brute-force similarity
-    // (`search_brute_force`, `find_similar`/`find_duplicates`) then
-    // collapses to a dot product — skipping the per-call sqrt + norms.
-    // HNSW already uses cosine internally; unit-length input is
-    // equivalent. Manifest's `vectors_normalized: Some(true)` is the
-    // gate the readers consult.
-    for v in vectors.iter_mut() {
-        crate::search::semantic::normalize_in_place(v);
-    }
 
-    let manifest_embedder =
-        if opts.with_embeddings && !vectors.is_empty() && vectors.len() == symbol_count {
-            Some(embedder_id.to_string())
-        } else {
-            None
-        };
-    let vector_dim = vector_dim_for(embedder_id, &vectors);
+    let manifest_embedder = (!vectors.is_empty()
+        && (retaining_vectors || vectors.len() == symbol_count))
+        .then(|| vector_embedder.to_string());
+    let vector_dim = vector_dim_for(vector_embedder, &vectors);
     let index_dir = config::index_dir(root);
     let saved_revision = parse_revision::preserve_known_revision(&index_dir, required_revision);
     parse_revision::invalidate(&index_dir)?;
@@ -446,14 +472,16 @@ fn run_with_lock(
         }
     }
 
-    if !vectors.is_empty() {
+    if !vectors.is_empty() && vectors.len() == symbol_count {
         build_hnsw(root, &vectors, &hashes)?;
         // E3 sweep — full-rebuild path: `hashes` from generate_embeddings
         // is already the full live set, no separate compute_hashes_for
         // needed. Reclaims entries for symbols deleted/renamed since
         // the previous build.
-        let dim = vector_dim_for(embedder_id, &vectors);
-        let _ = prune_embed_cache(root, embedder_id, dim, &hashes);
+        let dim = vector_dim_for(vector_embedder, &vectors);
+        let _ = prune_embed_cache(root, vector_embedder, dim, &hashes);
+    } else if retaining_vectors {
+        remove_hnsw_sidecars(root)?;
     } else if opts.drop_semantic {
         // v1.15.1 MEDIUM: opt-in destructive teardown. Only when the
         // caller explicitly passed `--drop-semantic` do we wipe the
@@ -495,19 +523,6 @@ fn run_with_lock(
         "indexing complete"
     );
     Ok((symbol_count, true))
-}
-
-/// Symbol count of the existing on-disk index, or 0 if there is none. Shared by
-/// `update`'s early-return paths that skip a rebuild.
-fn existing_symbol_count(root: &Path) -> Result<usize> {
-    let index_path = config::index_path(root);
-    if index_path.exists() {
-        Ok(crate::store::reader::IndexReader::open(&index_path)
-            .context("open existing index for symbol count")?
-            .symbol_count())
-    } else {
-        Ok(0)
-    }
 }
 
 /// Incremental update: detect changed files, re-parse only those, merge with unchanged
@@ -669,12 +684,30 @@ fn update_inner(
     // migration can only reuse vectors for files whose bytes are unchanged.
     let content_changed_paths: HashSet<String> =
         diff.changed.iter().chain(&diff.deleted).cloned().collect();
-    if config::index_path(&root).exists()
-        && !parse_revision::is_current(&config::index_dir(&root), required_revision)
-    {
+    let index_path = config::index_path(&root);
+    let prior_index = index_path.exists().then(|| {
+        crate::store::reader::IndexReader::open(&index_path)
+            .context("open existing index for incremental merge")
+    });
+    let docs = prior_index.as_ref().and_then(|reader| {
+        let reader = reader.as_ref().ok()?;
+        let path = config::symbol_docs_path(&root);
+        match crate::store::body_tokens::load_docs(&path, reader) {
+            Ok(docs) => Some(docs),
+            Err(_) => {
+                tracing::info!(path = %path.display(), "reparsing files to restore symbol documentation");
+                None
+            }
+        }
+    });
+    let restore_docs = prior_index.as_ref().is_some_and(Result::is_ok) && docs.is_none();
+    let migrate_parser = index_path.exists()
+        && !parse_revision::is_current(&config::index_dir(&root), required_revision);
+    if migrate_parser || restore_docs {
         // Only a marker that is already current for native files can narrow the
         // migration to Dart; an older or missing one reparses everything.
-        if required_revision == parse_revision::DART
+        if !restore_docs
+            && required_revision == parse_revision::DART
             && parse_revision::is_current(&config::index_dir(&root), parse_revision::BASELINE)
         {
             for (path, _) in &hashed.hashes {
@@ -729,12 +762,12 @@ fn update_inner(
         }
     }
 
-    let index_path = config::index_path(&root);
     if opts.with_embeddings
         && index_path.exists()
         && current_manifest.embedder_id.as_deref() != Some(embedder_id)
     {
         tracing::info!("semantic request requires a full parse and embedding pass");
+        drop(prior_index);
         let (symbol_count, _) = run_with_lock(&root, opts, embedder_id, files, hashed, _lock)?;
         return Ok(Some((symbol_count, diff.changed.len(), diff.deleted.len())));
     }
@@ -934,18 +967,16 @@ fn update_inner(
         unchanged_vector_source_symbols,
         unchanged_mapping_valid,
         mut artefacts,
-    ) = if index_path.exists() {
-        let reader = crate::store::reader::IndexReader::open(&index_path)
-            .context("open existing index for incremental merge")?;
-        if !parse_revision::is_current(&config::index_dir(&root), required_revision)
-            && !opts.with_embeddings
-        {
+    ) = if let Some(reader) = prior_index {
+        let reader = reader?;
+        if (migrate_parser || restore_docs) && !opts.with_embeddings {
             let changed: HashSet<&str> = content_changed_paths.iter().map(String::as_str).collect();
             migration_vectors = semantic_migration::collect_migration_vectors(
                 &reader,
                 &current_manifest,
                 &changed,
                 body_tokens_sidecar.as_deref(),
+                docs.as_deref(),
                 &config::hash_index_path(&root),
             );
         }
@@ -962,6 +993,7 @@ fn update_inner(
                 &changed_set,
                 &deleted_set,
                 body_tokens_sidecar.as_deref(),
+                docs.as_deref(),
                 cluster_reader.as_ref(),
             )
         };
@@ -1317,15 +1349,7 @@ fn update_inner(
         // Same paired cleanup as the full-rebuild path — drop both
         // sidecars together so the next `vex search --semantic` gets
         // a consistent picture (or bails to brute force).
-        let hnsw_path = config::hnsw_path(&root);
-        if hnsw_path.exists() {
-            std::fs::remove_file(&hnsw_path).context("remove stale HNSW index")?;
-        }
-        let hash_index_path = config::hash_index_path(&root);
-        if hash_index_path.exists() {
-            std::fs::remove_file(&hash_index_path)
-                .context("remove stale HNSW hash-index sidecar")?;
-        }
+        remove_hnsw_sidecars(&root)?;
     }
 
     parse_revision::save(&index_dir, saved_revision)?;
@@ -1338,6 +1362,17 @@ fn update_inner(
     );
 
     Ok(Some((symbol_count, diff.changed.len(), diff.deleted.len())))
+}
+
+fn remove_hnsw_sidecars(root: &Path) -> Result<()> {
+    for path in [config::hnsw_path(root), config::hash_index_path(root)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("remove {}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 fn canonicalize_update_sidecars(

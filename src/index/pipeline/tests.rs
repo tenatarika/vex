@@ -794,6 +794,7 @@ fn seed_fixture_vectors(
     let index_path = config::index_path(root);
     let reader = IndexReader::open(&index_path).unwrap();
     let bodies = body_tokens::load(&config::body_tokens_path(root)).unwrap();
+    let docs = body_tokens::load_docs(&config::symbol_docs_path(root), &reader).unwrap();
     let dimension = embedder_dim(embedder_id).unwrap() as usize;
     let mut parsed = Vec::<ParsedFile>::new();
     let mut file_indices = HashMap::<String, usize>::new();
@@ -810,7 +811,7 @@ fn seed_fixture_vectors(
             kind: crate::index::symbols::SymbolKind::try_from(record.kind).unwrap(),
             line: record.line as usize,
             signature: (!signature.is_empty()).then_some(signature),
-            doc: None,
+            doc: docs[index].clone(),
             body_tokens: bodies[index].clone(),
         };
         let context = build_context(
@@ -818,7 +819,7 @@ fn seed_fixture_vectors(
             &symbol.name,
             &path,
             symbol.signature.as_deref(),
-            None,
+            symbol.doc.as_deref(),
             symbol.body_tokens.as_deref(),
             embedder_char_budget(embedder_id).unwrap(),
         );
@@ -851,7 +852,12 @@ fn seed_fixture_vectors(
     }
     drop(reader);
     write_index_full(&parsed, &vectors, dimension as u32, &index_path).unwrap();
-    crate::search::hash_index::save(&config::hash_index_path(root), &hashes).unwrap();
+    let reader = IndexReader::open(&index_path).unwrap();
+    body_tokens::save_docs(&config::symbol_docs_path(root), &docs, &reader).unwrap();
+    let hashes_path = config::hash_index_path(root);
+    let hashes_tmp = hashes_path.with_extension("hashes.tmp");
+    crate::search::hash_index::save_bound_to_tmp(&hashes_tmp, &hashes, &reader).unwrap();
+    std::fs::rename(hashes_tmp, hashes_path).unwrap();
     let mut manifest = Manifest::load(&config::manifest_path(root)).unwrap();
     manifest.embedder_id = Some(embedder_id.to_string());
     manifest.vectors_normalized = Some(true);
@@ -887,6 +893,40 @@ fn assert_fixture_vectors(root: &std::path::Path, expected: &HashMap<FixtureVect
         observed,
         expected.keys().cloned().collect(),
         "not all seeded vectors were retained"
+    );
+}
+
+#[test]
+fn docs_repair_preserves_bound_doc_aware_semantic_vectors() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let opts = IndexOptions {
+        with_embeddings: false,
+        with_clusters: false,
+        with_pattern_index: false,
+        ..IndexOptions::default()
+    };
+    let id = "minilm-l6-v2";
+    std::fs::write(
+        root.join("lib.rs"),
+        "/// Documented context.\npub fn documented() {}\n",
+    )
+    .unwrap();
+    super::run(&root, opts, id, &[]).unwrap();
+    let expected = seed_fixture_vectors(&root, id);
+    std::fs::remove_file(config::symbol_docs_path(&root)).unwrap();
+
+    super::update(&root, opts, id, &[]).unwrap();
+
+    assert_fixture_vectors(&root, &expected);
+    std::fs::remove_file(config::symbol_docs_path(&root)).unwrap();
+    super::run(&root, opts, "different-configured-model", &[]).unwrap();
+
+    assert_fixture_vectors(&root, &expected);
+    let reader = crate::store::reader::IndexReader::open(&config::index_path(&root)).unwrap();
+    assert_eq!(
+        crate::store::body_tokens::load_docs(&config::symbol_docs_path(&root), &reader).unwrap(),
+        vec![Some("Documented context.".to_owned())]
     );
 }
 

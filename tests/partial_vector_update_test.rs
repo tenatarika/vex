@@ -147,6 +147,14 @@ fn install_vectors(root: &Path, stored_count: usize) -> Result<(), Box<dyn std::
             .collect::<Vec<_>>(),
     )?;
 
+    let reader = IndexReader::open(&index_path)?;
+    body_tokens::save_docs(
+        &config::index_dir(root).join("symbol-docs.vext"),
+        &vec![None; reader.symbol_count()],
+        &reader,
+    )?;
+    drop(reader);
+
     let hash_path = config::hash_index_path(root);
     let hnsw_path = config::hnsw_path(root);
     if stored_count == 3 {
