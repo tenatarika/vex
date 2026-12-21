@@ -123,37 +123,44 @@ impl<'a> SymbolFstReader<'a> {
     /// `--workspace` fanout, which loops over members in-process — pay for the
     /// DFA once instead of once per index. See that function for why it
     /// matters.
+    #[allow(dead_code)] // Public library API, also compiled into the CLI.
     pub fn find_fuzzy(
         &self,
         query: &str,
         max_distance: u32,
         limit: usize,
     ) -> Vec<(String, Vec<u32>)> {
+        let mut results = Vec::new();
+        let mut total = 0usize;
+        self.visit_fuzzy(query, max_distance, |key, postings| {
+            let name = std::str::from_utf8(key).unwrap_or("").to_owned();
+            total += postings.len();
+            results.push((name, postings));
+            total < limit
+        });
+        results
+    }
+
+    fn visit_fuzzy(
+        &self,
+        query: &str,
+        max_distance: u32,
+        mut visit: impl FnMut(&[u8], Vec<u32>) -> bool,
+    ) {
         use fst::{IntoStreamer, Streamer};
 
         let key = query.to_lowercase();
-        let lev = match fuzzy_automaton(&key, max_distance) {
-            Some(l) => l,
-            None => return Vec::new(), // query too long for this distance
+        let Some(lev) = fuzzy_automaton(&key, max_distance) else {
+            return;
         };
 
-        // `fst` implements `Automaton for &A`, so the shared DFA streams by
-        // reference and is never cloned.
+        // Stream by reference to reuse the cached DFA.
         let mut stream = self.fst_map.search(&*lev).into_stream();
-        let mut results = Vec::new();
-        let mut total = 0usize;
-
-        while let Some((k, offset)) = stream.next() {
-            let name = std::str::from_utf8(k).unwrap_or("").to_owned();
-            let indices = self.read_posting_list(offset);
-            total += indices.len();
-            results.push((name, indices));
-            if total >= limit {
+        while let Some((key, offset)) = stream.next() {
+            if !visit(key, self.read_posting_list(offset)) {
                 break;
             }
         }
-
-        results
     }
 
     /// Search with fuzzy fallback: exact → prefix → Levenshtein.
@@ -162,7 +169,7 @@ impl<'a> SymbolFstReader<'a> {
         self.search_candidates(query, limit, false)
     }
 
-    /// Keep every posting for the last selected name so callers can rank
+    /// Keep every posting for the last selected FST key so callers can rank
     /// definitions without depending on their order in the index.
     pub(crate) fn search_candidate_groups(&self, query: &str, limit: usize) -> (Vec<u32>, bool) {
         self.search_candidates(query, limit, true)
@@ -172,11 +179,11 @@ impl<'a> SymbolFstReader<'a> {
         &self,
         query: &str,
         limit: usize,
-        keep_complete_names: bool,
+        keep_complete_keys: bool,
     ) -> (Vec<u32>, bool) {
         let mut exact = self.find(query);
         if !exact.is_empty() {
-            if !keep_complete_names {
+            if !keep_complete_keys {
                 exact.truncate(limit);
             }
             return (exact, false);
@@ -185,33 +192,27 @@ impl<'a> SymbolFstReader<'a> {
             return (Vec::new(), false);
         }
 
-        let prefix = collect_candidates(self.find_by_prefix(query), limit, keep_complete_names);
-        if !prefix.is_empty() {
-            return (prefix, false);
+        let mut prefix = CandidatePool::new(limit, keep_complete_keys);
+        for (_, postings) in self.find_by_prefix(query) {
+            if !prefix.add_key(postings) {
+                break;
+            }
+        }
+        if !prefix.indices.is_empty() {
+            return (prefix.indices, false);
         }
 
         // Fuzzy fallback. The adaptive distance is a *ceiling*, not the first
         // attempt: climb from 1 and stop at the first rung that matches.
         //
-        // Two reasons, and the cheaper one is not the speed. Truncation here is
-        // lexicographic — `find_fuzzy` stops once it has `limit` postings, in
-        // FST key order — so a flat distance-2 sweep can spend the budget on
-        // alphabetically-earlier distance-2 keys and drop the single-edit
-        // match the user actually typo'd. Climbing returns the closest rung
-        // that has anything, which is what a typo correction should do.
-        //
-        // The speed is the second reason: on a 13-char query a distance-2 DFA
-        // costs ~10× a distance-1 one, so a single-edit typo — the common case
-        // — resolves in 0.11 ms instead of 1.68 ms (**14.8×**). A query that
-        // really is two edits out now pays both DFAs, measured at ~8 % slower,
-        // and a true miss is a wash.
+        // A wider rung could spend the budget on alphabetically earlier
+        // keys before reaching a closer match. It also costs more to build.
         let ceiling = fuzzy_distance(query);
         for distance in 1..=ceiling {
-            let fuzzy = self.find_fuzzy(query, distance, limit);
-            if !fuzzy.is_empty() {
-                let indices = collect_candidates(fuzzy, limit, keep_complete_names);
-                let was_fuzzy = !indices.is_empty();
-                return (indices, was_fuzzy);
+            let mut candidates = CandidatePool::new(limit, keep_complete_keys);
+            self.visit_fuzzy(query, distance, |_, postings| candidates.add_key(postings));
+            if !candidates.indices.is_empty() {
+                return (candidates.indices, true);
             }
         }
         (Vec::new(), false)
@@ -310,30 +311,38 @@ fn fuzzy_automaton(key: &str, distance: u32) -> Option<Arc<fst::automaton::Leven
     built
 }
 
-fn collect_candidates(
-    groups: Vec<(String, Vec<u32>)>,
+struct CandidatePool {
+    indices: Vec<u32>,
+    seen: std::collections::HashSet<u32>,
     limit: usize,
-    keep_complete_names: bool,
-) -> Vec<u32> {
-    let mut indices = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (_, postings) in groups {
-        let remaining = if keep_complete_names {
-            postings.len()
-        } else {
-            limit - indices.len()
-        };
-        indices.extend(
-            postings
-                .into_iter()
-                .filter(|&idx| seen.insert(idx))
-                .take(remaining),
-        );
-        if indices.len() >= limit {
-            break;
+    keep_complete_keys: bool,
+}
+
+impl CandidatePool {
+    fn new(limit: usize, keep_complete_keys: bool) -> Self {
+        Self {
+            indices: Vec::new(),
+            seen: std::collections::HashSet::new(),
+            limit,
+            keep_complete_keys,
         }
     }
-    indices
+
+    /// Returns whether another key is needed to fill the pool.
+    fn add_key(&mut self, postings: Vec<u32>) -> bool {
+        let remaining = if self.keep_complete_keys {
+            postings.len()
+        } else {
+            self.limit - self.indices.len()
+        };
+        self.indices.extend(
+            postings
+                .into_iter()
+                .filter(|&idx| self.seen.insert(idx))
+                .take(remaining),
+        );
+        self.indices.len() < self.limit
+    }
 }
 
 /// Adaptive Levenshtein distance: short queries get distance 1, longer get 2.
@@ -598,6 +607,18 @@ mod tests {
             vec![0],
             "should return only the single-edit match, not its two-edit sibling"
         );
+    }
+
+    #[test]
+    fn fuzzy_aliases_share_one_candidate_slot() {
+        let symbols = [("FooFox".to_owned(), 0), ("Foy".to_owned(), 1)];
+        let (fst, postings) = build_symbol_fst(&symbols).unwrap();
+        let reader = SymbolFstReader::new(&fst, &postings).unwrap();
+
+        // Both "foo" and "fox" match before "foy" at distance one.
+        assert_eq!(reader.search_with_fallback("foz", 2), (vec![0, 1], true));
+        assert_eq!(reader.search_candidate_groups("foz", 2), (vec![0, 1], true));
+        assert_eq!(reader.search_with_fallback("foz", 1), (vec![0], true));
     }
 
     /// Climbing must not shrink recall: a query that is genuinely two edits

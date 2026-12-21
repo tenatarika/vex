@@ -16,8 +16,8 @@ pub fn search_with_fuzzy(reader: &IndexReader, query: &str, limit: usize) -> Vec
 }
 
 /// Candidate cap [`search_ranked`] applies to prefix / fuzzy fallbacks
-/// (never below the caller's limit). The final matching name can exceed the
-/// cap so all its definitions can be ranked. Exact-name hits are never capped.
+/// (never below the caller's limit). The final FST key can exceed the
+/// cap so all its postings can be ranked. Exact-key hits are never capped.
 /// Cutting to the caller's limit *before* the rerank made a 1-result lookup
 /// return the first posting in index order — filesystem walk (`readdir`)
 /// order — so the same tree resolved differently on NTFS than on
@@ -27,14 +27,11 @@ pub const RERANK_POOL: usize = 64;
 /// Candidates for `query`, ranked independently of index (file discovery)
 /// order:
 ///
-/// 1. An exact (case-insensitive) name hit takes **every** posting for the
-///    name — a capped pool would be the first N in walk order for names
-///    like `new` with hundreds of definitions. Prefix and fuzzy fallbacks
-///    stop after the name whose postings reach `pool`.
-/// 2. Sort into canonical `(lowercased name, path, line)` order. The
-///    lowercased name is the FST key, so prefix / fuzzy candidates keep
-///    their name order; the path / line part replaces index order inside a
-///    name.
+/// 1. An exact (case-insensitive) FST key takes **every** posting. Prefix and
+///    fuzzy fallbacks finish the key where the unique candidate count
+///    reaches `pool`. A key can be a full name or a CamelCase token.
+/// 2. Sort into canonical `(lowercased name, path, line)` order, using the
+///    symbol's full name even when it matched through a token.
 /// 3. Rerank. Its sort is stable, so equal-score ties keep the canonical
 ///    order rather than index order.
 pub fn search_ranked(
