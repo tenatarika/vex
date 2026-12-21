@@ -8,12 +8,10 @@ const MAGIC: &[u8; 4] = b"VEXR";
 // Bump when parser carry/reconstruction behavior changes the output of an
 // existing index; a missing or old marker forces one migration update.
 // Serialized `ParsedFile` shape changes instead bump `CACHE_FORMAT_VERSION`.
-// Revisions 1-5 predate language-aware symbol docs and are all stale now:
-// native files need one full reparse, so BASELINE moves past every old value
-// (old Dart markers included) and DART stays above it.
-pub(super) const BASELINE: u16 = 6;
-// Revision 8 recovers named calls from Dart postfix expressions.
-pub(super) const DART: u16 = 8;
+// Revisions 1–8 predate the current documentation extraction. Advance both
+// markers so an old Dart marker also forces migration for native files.
+pub(super) const BASELINE: u16 = 9;
+pub(super) const DART: u16 = 10;
 pub(super) const CURRENT: u16 = DART;
 pub(super) const FILE_NAME: &str = "index.parse-revision";
 
@@ -108,7 +106,7 @@ mod tests {
         save(tmp.path(), BASELINE).unwrap();
         assert_eq!(
             fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            b"VEXR\x06\x00"
+            b"VEXR\x09\x00"
         );
         assert!(is_current(tmp.path(), BASELINE));
         invalidate(tmp.path()).unwrap();
@@ -184,7 +182,7 @@ mod tests {
         save(tmp.path(), DART).unwrap();
         assert_eq!(
             fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            b"VEXR\x08\x00"
+            b"VEXR\x0A\x00"
         );
         assert!(is_current(tmp.path(), DART));
         assert!(is_current(tmp.path(), BASELINE));
@@ -204,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn markers_before_language_aware_docs_are_stale_for_every_path() {
+    fn markers_before_current_docs_are_stale_for_every_path() {
         let tmp = TempDir::new().unwrap();
         for old in 1..BASELINE {
             fs::write(tmp.path().join(FILE_NAME), marker_bytes(old)).unwrap();

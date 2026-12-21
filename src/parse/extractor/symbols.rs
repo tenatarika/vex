@@ -151,7 +151,15 @@ pub(crate) fn extract_symbols_and_imports_with_tree(
             let doc = if kind == SymbolKind::Heading {
                 None
             } else {
-                extract_doc_above(&line_slices, line, lang)
+                parent
+                    .filter(|_| lang == Language::Python)
+                    .and_then(|def| python_docstring(def, content.as_bytes()))
+                    .or_else(|| {
+                        let attributes = parent
+                            .map(|def| multiline_attributes(def, lang, &line_slices))
+                            .unwrap_or_default();
+                        extract_doc_above(&line_slices, line, lang, &attributes)
+                    })
             };
             let body_tokens = parent.and_then(|def| extract_body_tokens(def, content, lang));
 
@@ -258,6 +266,144 @@ fn is_attribute_line(lang: Language, trimmed: &str) -> bool {
     }
 }
 
+fn python_docstring(def: tree_sitter::Node<'_>, source: &[u8]) -> Option<String> {
+    let body = def.child_by_field_name("body")?;
+    let statement = first_non_comment(body)?;
+    if statement.kind() != "expression_statement" {
+        return None;
+    }
+    // A bare tuple can appear as several children of the statement, with
+    // an anonymous comma even when there is only one item.
+    let mut cursor = statement.walk();
+    let mut parts = statement
+        .children(&mut cursor)
+        .filter(|child| !child.is_extra());
+    let mut value = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    while value.kind() == "parenthesized_expression" {
+        value = first_non_comment(value)?;
+    }
+
+    let mut text = String::new();
+    if value.kind() == "concatenated_string" {
+        let mut cursor = value.walk();
+        for part in value
+            .named_children(&mut cursor)
+            .filter(|child| !child.is_extra())
+        {
+            text.push_str(python_string_content(part, source)?);
+        }
+    } else {
+        text.push_str(python_string_content(value, source)?);
+    }
+    finish_doc(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn first_non_comment(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    let mut cursor = node.walk();
+    let first = node
+        .named_children(&mut cursor)
+        .find(|child| !child.is_extra());
+    first
+}
+
+fn python_string_content<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) -> Option<&'a str> {
+    if node.kind() != "string" || node.has_error() {
+        return None;
+    }
+    let start = node.named_child(0)?;
+    let mut cursor = node.walk();
+    let end = node.named_children(&mut cursor).last()?;
+    if start.kind() != "string_start" || end.kind() != "string_end" {
+        return None;
+    }
+    // A docstring is a string constant. Bytes and formatted literals do not
+    // qualify. Preserve source spelling, including escapes.
+    let prefix = start.node_text(source).split(['\'', '"']).next()?;
+    if !matches!(prefix, "" | "r" | "R" | "u" | "U") {
+        return None;
+    }
+    std::str::from_utf8(source.get(start.end_byte()..end.start_byte())?).ok()
+}
+
+fn multiline_attributes(
+    definition: tree_sitter::Node<'_>,
+    lang: Language,
+    lines: &[&str],
+) -> Vec<(usize, usize)> {
+    let kinds: &[&str] = match lang {
+        Language::Rust => &["attribute_item", "inner_attribute_item"],
+        Language::Python | Language::TypeScript => &["decorator"],
+        Language::Java | Language::Kotlin => &["annotation", "marker_annotation"],
+        Language::Swift => &["attribute"],
+        Language::CSharp | Language::Php => &["attribute_list"],
+        _ => return Vec::new(),
+    };
+    let mut ranges = Vec::new();
+    let mut record = |node: tree_sitter::Node<'_>| {
+        let start = node.start_position();
+        let end = node.end_position().row;
+        // Don't skip past code that precedes the attribute on its first line.
+        if start.row < end
+            && !node.has_error()
+            && lines
+                .get(start.row)
+                .and_then(|line| line.get(..start.column))
+                .is_some_and(|prefix| prefix.trim().is_empty())
+        {
+            ranges.push((start.row, end));
+        }
+    };
+
+    // Rust attributes and Python decorators are siblings of the declaration.
+    // Other grammars can attach attributes to the declaration or its modifiers.
+    let mut previous = definition.prev_named_sibling();
+    while let Some(node) = previous {
+        if kinds.contains(&node.kind()) {
+            record(node);
+        } else if !node.is_extra() {
+            break;
+        }
+        previous = node.prev_named_sibling();
+    }
+    let mut cursor = definition.walk();
+    for child in definition.named_children(&mut cursor) {
+        if kinds.contains(&child.kind()) {
+            record(child);
+        } else if child.kind() == "modifiers" {
+            let mut cursor = child.walk();
+            for modifier in child.named_children(&mut cursor) {
+                if kinds.contains(&modifier.kind()) {
+                    record(modifier);
+                }
+            }
+        }
+    }
+    ranges
+}
+
+fn is_cpp_conditional_open(lang: Language, line: &str) -> bool {
+    if lang != Language::Cpp {
+        return false;
+    }
+    line.strip_prefix('#')
+        .and_then(|directive| {
+            directive
+                .trim_start()
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+        })
+        .is_some_and(|directive| matches!(directive, "if" | "ifdef" | "ifndef"))
+}
+
 /// Extract doc comment or docstring from lines immediately above a symbol.
 /// Returns up to ~200 chars of cleaned comment text, or None.
 ///
@@ -269,6 +415,7 @@ pub(super) fn extract_doc_above(
     lines: &[&str],
     symbol_line: usize,
     lang: Language,
+    attributes: &[(usize, usize)],
 ) -> Option<String> {
     if symbol_line <= 1 {
         return None;
@@ -282,9 +429,28 @@ pub(super) fn extract_doc_above(
         }
         let trimmed = lines[idx].trim();
 
-        if is_attribute_line(lang, trimmed) {
+        if let Some(&(start, _)) = attributes
+            .iter()
+            .find(|&&(start, end)| (start..=end).contains(&idx))
+        {
+            let Some(before) = start.checked_sub(1) else {
+                break;
+            };
+            idx = before;
+            continue;
+        }
+
+        if is_attribute_line(lang, trimmed) || is_cpp_conditional_open(lang, trimmed) {
             // Attributes / annotations / decorators sit between the doc
             // comment and the symbol; neither doc text nor a walk stopper.
+        } else if let Some(comment) = trimmed
+            .strip_prefix("--")
+            .filter(|_| matches!(lang, Language::Lua | Language::Sql))
+        {
+            let comment = comment.trim_start_matches('-').trim();
+            if !comment.is_empty() {
+                doc_lines.push(comment);
+            }
         } else if trimmed.starts_with("///")
             || trimmed.starts_with("//!")
             || trimmed.starts_with("//")
@@ -323,12 +489,14 @@ pub(super) fn extract_doc_above(
         idx -= 1;
     }
 
-    if doc_lines.is_empty() {
+    doc_lines.reverse();
+    finish_doc(doc_lines.join(" "))
+}
+
+fn finish_doc(mut doc: String) -> Option<String> {
+    if doc.is_empty() {
         return None;
     }
-
-    doc_lines.reverse();
-    let mut doc = doc_lines.join(" ");
     if doc.len() > 200 {
         let mut cut = 200;
         while cut > 0 && !doc.is_char_boundary(cut) {

@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Extract Python body docstrings and retain leading documentation across
+  multiline attributes and C++ preprocessor conditionals. Index Lua and SQL
+  `--` line comments as symbol documentation.
 - Recover Dart call edges for null-asserted calls such as `onTap!()` and
   for the named call in chains such as `f()()`.
 

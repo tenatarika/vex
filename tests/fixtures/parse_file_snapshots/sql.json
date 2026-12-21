@@ -1,7 +1,7 @@
 {
   "docs": [
     {
-      "doc": null,
+      "doc": "Billing schema consumed by the InvoiceRepository.",
       "line": 2,
       "name": "invoices"
     },

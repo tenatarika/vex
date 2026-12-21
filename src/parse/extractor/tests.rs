@@ -714,15 +714,15 @@ fn doc_php_attribute_skipped_hash_comment_kept() {
 #[test]
 fn doc_above_helper_is_safe_on_edge_lines() {
     assert_eq!(
-        super::symbols::extract_doc_above(&[], 0, Language::Rust),
+        super::symbols::extract_doc_above(&[], 0, Language::Rust, &[]),
         None
     );
     assert_eq!(
-        super::symbols::extract_doc_above(&["//x"], 99, Language::Rust),
+        super::symbols::extract_doc_above(&["//x"], 99, Language::Rust, &[]),
         None
     );
     assert_eq!(
-        super::symbols::extract_doc_above(&["@A(", "fn"], 2, Language::Java),
+        super::symbols::extract_doc_above(&["@A(", "fn"], 2, Language::Java, &[]),
         None
     );
 }
@@ -731,11 +731,154 @@ fn doc_above_helper_is_safe_on_edge_lines() {
 fn doc_closing_marker_stripped_only_from_block_comments() {
     use super::symbols::extract_doc_above;
     assert_eq!(
-        extract_doc_above(&["/** Single line */", "fn f() {}"], 2, Language::Rust).as_deref(),
+        extract_doc_above(&["/** Single line */", "fn f() {}"], 2, Language::Rust, &[]).as_deref(),
         Some("Single line")
     );
     assert_eq!(
-        extract_doc_above(&["// glob src/**/", "fn f() {}"], 2, Language::Rust).as_deref(),
+        extract_doc_above(&["// glob src/**/", "fn f() {}"], 2, Language::Rust, &[]).as_deref(),
         Some("glob src/**/")
+    );
+}
+
+#[test]
+fn python_doc_comes_from_first_body_statement() {
+    let source = r#"
+# Above the decorator
+@wrap(
+    enabled=True,
+)
+def documented():
+    # Ignore this comment
+    r"""First line.
+    Second line."""
+    return 1
+
+class Inline: "Two " "pieces"
+
+def tuple_pair(): "Not a docstring", 42
+def tuple_single(): "Not a docstring",
+def semicolon(): "Actual docstring"; return 42
+
+# Fallback comment
+def interpolated():
+    f"Not a {docstring}"
+    "Not first"
+
+def late():
+    value = 1
+    "Not first"
+"#;
+    assert_eq!(
+        doc_of(source, Language::Python, "documented").as_deref(),
+        Some("First line. Second line.")
+    );
+    assert_eq!(
+        doc_of(source, Language::Python, "Inline").as_deref(),
+        Some("Two pieces")
+    );
+    assert_eq!(
+        doc_of(source, Language::Python, "interpolated").as_deref(),
+        Some("Fallback comment")
+    );
+    assert_eq!(doc_of(source, Language::Python, "late"), None);
+    assert_eq!(doc_of(source, Language::Python, "tuple_pair"), None);
+    assert_eq!(doc_of(source, Language::Python, "tuple_single"), None);
+    assert_eq!(
+        doc_of(source, Language::Python, "semicolon").as_deref(),
+        Some("Actual docstring")
+    );
+}
+
+#[test]
+fn docs_survive_multiline_attributes() {
+    for (lang, name, source) in [
+        (
+            Language::Rust,
+            "run",
+            "/// Doc\n#[cfg(\n feature = \"x\"\n)]\nfn run() {}",
+        ),
+        (
+            Language::Python,
+            "run",
+            "# Doc\n@wrap(\n enabled=True\n)\ndef run(): pass",
+        ),
+        (
+            Language::Java,
+            "run",
+            "class C {\n/** Doc */\n@A(\n x=1\n)\nvoid run() {}\n}",
+        ),
+        (
+            Language::TypeScript,
+            "run",
+            "class C {\n/** Doc */\n@A(\n 1\n)\nrun() {}\n}",
+        ),
+        (
+            Language::CSharp,
+            "Run",
+            "class C {\n/// Doc\n[A(\n 1\n)]\nvoid Run() {}\n}",
+        ),
+        (
+            Language::Kotlin,
+            "run",
+            "class C {\n/** Doc */\n@A(\n 1\n)\nfun run() {}\n}",
+        ),
+        (
+            Language::Php,
+            "run",
+            "<?php\n/** Doc */\n#[A(\n 1\n)]\nfunction run() {}",
+        ),
+        (
+            Language::Swift,
+            "run",
+            "/// Doc\n@available(\n *, deprecated\n)\nfunc run() {}",
+        ),
+    ] {
+        assert_eq!(
+            doc_of(source, lang, name).as_deref(),
+            Some("Doc"),
+            "{lang:?}"
+        );
+    }
+}
+
+#[test]
+fn docs_do_not_cross_code_before_a_multiline_attribute() {
+    let source = r#"/// First only
+fn first() {} #[cfg(
+ feature = "x"
+)]
+fn second() {}"#;
+    assert_eq!(
+        doc_of(source, Language::Rust, "first").as_deref(),
+        Some("First only")
+    );
+    assert_eq!(doc_of(source, Language::Rust, "second"), None);
+}
+
+#[test]
+fn docs_survive_cpp_conditional_openers() {
+    let source = "// Conditional doc\n#ifdef FEATURE\nint first() { return 0; }\nint second() { return 0; }\n#else\nint alternate() { return 0; }\n#endif";
+    assert_eq!(
+        doc_of(source, Language::Cpp, "first").as_deref(),
+        Some("Conditional doc")
+    );
+    assert_eq!(doc_of(source, Language::Cpp, "second"), None);
+    assert_eq!(doc_of(source, Language::Cpp, "alternate"), None);
+}
+
+#[test]
+fn docs_accept_lua_and_sql_line_comments() {
+    assert_eq!(
+        doc_of("--- Lua doc\nfunction run() end", Language::Lua, "run").as_deref(),
+        Some("Lua doc")
+    );
+    assert_eq!(
+        doc_of(
+            "-- SQL doc\nCREATE TABLE entries (id INTEGER);",
+            Language::Sql,
+            "entries"
+        )
+        .as_deref(),
+        Some("SQL doc")
     );
 }

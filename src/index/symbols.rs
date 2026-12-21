@@ -116,8 +116,8 @@ pub struct ParsedSymbol {
     pub kind: SymbolKind,
     pub line: usize,
     pub signature: Option<String>,
-    /// Docstring/comment extracted from lines above the symbol (used for embedding context only).
-    #[serde(skip)]
+    /// Documentation extracted for embedding and BM25 context.
+    #[serde(default)]
     pub doc: Option<String>,
     /// Meaningful identifiers extracted from the symbol body — used for
     /// embedding context AND Phase 14.10 rename-chain detection.

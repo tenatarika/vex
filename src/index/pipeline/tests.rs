@@ -621,7 +621,7 @@ fn dart_revision_one_migrates_once_then_unchanged_update_skips() {
 
     let index_dir = config::index_dir(&root);
     let revision_path = index_dir.join(parse_revision::FILE_NAME);
-    std::fs::write(&revision_path, b"VEXR\x06\x00").unwrap();
+    std::fs::write(&revision_path, b"VEXR\x09\x00").unwrap();
     assert!(!parse_revision::is_current(
         &index_dir,
         parse_revision::DART
@@ -909,7 +909,7 @@ fn mixed_dart_rust_revision_migration_retains_vectors_and_marker_after_dart_remo
     super::run(&root, opts, "minilm-l6-v2", &[]).unwrap();
     let expected = seed_fixture_vectors(&root, "minilm-l6-v2");
     let revision_path = config::index_dir(&root).join(parse_revision::FILE_NAME);
-    std::fs::write(&revision_path, b"VEXR\x06\x00").unwrap();
+    std::fs::write(&revision_path, b"VEXR\x09\x00").unwrap();
 
     super::update(&root, opts, "different-configured-model", &[]).unwrap();
     assert!(parse_revision::is_current(
@@ -991,12 +991,12 @@ fn rust_only_revision_one_update_skips_and_keeps_prebaked_vectors() {
     super::run(&root, opts, "minilm-l6-v2", &[]).unwrap();
     let expected = seed_fixture_vectors(&root, "minilm-l6-v2");
     let revision_path = config::index_dir(&root).join(parse_revision::FILE_NAME);
-    std::fs::write(&revision_path, b"VEXR\x06\x00").unwrap();
+    std::fs::write(&revision_path, b"VEXR\x09\x00").unwrap();
 
     let (_, changed, deleted) =
         super::update(&root, opts, "different-configured-model", &[]).unwrap();
     assert_eq!((changed, deleted), (0, 0));
-    assert_eq!(std::fs::read(&revision_path).unwrap(), b"VEXR\x06\x00");
+    assert_eq!(std::fs::read(&revision_path).unwrap(), b"VEXR\x09\x00");
     assert_fixture_vectors(&root, &expected);
 }
 
@@ -1019,9 +1019,9 @@ fn mixed_repo_marker_below_baseline_reparses_native_files_too() {
     super::run(&root, opts, "minilm-l6-v2", &[]).unwrap();
     let revision_path = config::index_dir(&root).join(parse_revision::FILE_NAME);
 
-    // A pre-BASELINE marker (here the old Dart revision 5) predates a parser
+    // A pre-BASELINE marker (here the old Dart revision 8) predates a parser
     // change for every language, so the Rust file must be reparsed as well.
-    std::fs::write(&revision_path, b"VEXR\x05\x00").unwrap();
+    std::fs::write(&revision_path, b"VEXR\x08\x00").unwrap();
     let (_, changed, _) = super::update(&root, opts, "minilm-l6-v2", &[]).unwrap();
     assert_eq!(changed, 2, "old marker must reparse native and Dart files");
     assert!(parse_revision::is_current(
@@ -1030,7 +1030,7 @@ fn mixed_repo_marker_below_baseline_reparses_native_files_too() {
     ));
 
     // A BASELINE marker only lags on Dart, so only the Dart file is reparsed.
-    std::fs::write(&revision_path, b"VEXR\x06\x00").unwrap();
+    std::fs::write(&revision_path, b"VEXR\x09\x00").unwrap();
     let (_, changed, _) = super::update(&root, opts, "minilm-l6-v2", &[]).unwrap();
     assert_eq!(changed, 1, "BASELINE marker must reparse only Dart files");
 }

@@ -64,18 +64,21 @@ fn snapshot_dir() -> PathBuf {
 
 /// Serialize a `ParsedFile` for snapshotting.
 ///
-/// `ParsedSymbol::doc` is `#[serde(skip)]` (it only ever feeds embedding
-/// context, never the index), so the derive alone would leave a blind spot on
-/// `extract_doc_above` — which lives inside the site-1 extractor this refactor
-/// touches. Capture it explicitly alongside the derived shape.
-/// `trigram_bloom` is genuinely `None` at this layer (built by `parse_files`
-/// from raw bytes, not here), so nothing is lost there.
+/// Keep documentation in the dedicated `docs` rows so differences are easy
+/// to review. The parse cache round-trip tests cover symbol serialization.
 fn snapshot_value(parsed: &ParsedFile) -> serde_json::Value {
     let docs: Vec<_> = parsed
         .symbols
         .iter()
         .map(|s| json!({ "name": s.name, "line": s.line, "doc": s.doc }))
         .collect();
+    let mut parsed = serde_json::to_value(parsed).expect("serialize parsed file");
+    for symbol in parsed["symbols"].as_array_mut().expect("serialize symbols") {
+        symbol
+            .as_object_mut()
+            .expect("serialize symbol")
+            .remove("doc");
+    }
     json!({ "parsed": parsed, "docs": docs })
 }
 

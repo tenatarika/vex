@@ -44,7 +44,7 @@
 //! ```text
 //! offset  size  field
 //!      0     4  magic = b"VXBC"
-//!      4     2  CACHE_FORMAT_VERSION: u16 (little-endian; 6 since language-aware doc extraction)
+//!      4     2  CACHE_FORMAT_VERSION: u16 (little-endian; 7 since body docstrings and leading comment recovery)
 //!      6     4  grammar_fingerprint: u32 (little-endian)
 //!     10     1  trigram_bloom_present: u8
 //!     11   256  trigram_bloom slot
@@ -84,9 +84,8 @@ use vex::store::pattern_skeletons::grammar_fingerprint_for_lang;
 // updating this const silently turns the corrupt-payload test into a
 // version-mismatch test (the version gate fires before payload decode).
 const MAGIC: &[u8; 4] = b"VXBC";
-// Bumped 5 -> 6 alongside `parse_cache::CACHE_FORMAT_VERSION` (language-aware
-// `extract_doc_above`; earlier 4 -> 5 added `ParsedFile.hierarchy_captures`).
-const CACHE_FORMAT_VERSION: u16 = 6;
+// Keep the fixture version in sync with the parse cache format.
+const CACHE_FORMAT_VERSION: u16 = 7;
 /// Width of the trigram-bloom slot that follows the 1-byte `present` flag.
 const BLOOM_SLOT_LEN: usize = 256;
 
@@ -115,8 +114,7 @@ fn make_rich_parsed_file() -> ParsedFile {
         kind: SymbolKind::Function,
         line: 10,
         signature: Some("fn my_function(x: u32) -> bool".to_string()),
-        // These are #[serde(skip)] — will be None after cache roundtrip.
-        doc: None,
+        doc: Some("Cached documentation".to_owned()),
         body_tokens: None,
     };
 
@@ -193,8 +191,7 @@ fn assert_parsed_file_eq(a: &ParsedFile, b: &ParsedFile) {
         assert_eq!(sa.kind, sb.kind, "symbols[{i}].kind");
         assert_eq!(sa.line, sb.line, "symbols[{i}].line");
         assert_eq!(sa.signature, sb.signature, "symbols[{i}].signature");
-        // doc and body_tokens are #[serde(skip)] — both must be None after roundtrip.
-        assert_eq!(sb.doc, None, "symbols[{i}].doc must be None post-cache");
+        assert_eq!(sa.doc, sb.doc, "symbols[{i}].doc");
         assert_eq!(
             sb.body_tokens, None,
             "symbols[{i}].body_tokens must be None post-cache"
