@@ -12,7 +12,8 @@ const MAGIC: &[u8; 4] = b"VEXR";
 // native files need one full reparse, so BASELINE moves past every old value
 // (old Dart markers included) and DART stays above it.
 pub(super) const BASELINE: u16 = 6;
-pub(super) const DART: u16 = 7;
+// Revision 8 recovers named calls from Dart postfix expressions.
+pub(super) const DART: u16 = 8;
 pub(super) const CURRENT: u16 = DART;
 pub(super) const FILE_NAME: &str = "index.parse-revision";
 
@@ -183,7 +184,7 @@ mod tests {
         save(tmp.path(), DART).unwrap();
         assert_eq!(
             fs::read(tmp.path().join(FILE_NAME)).unwrap(),
-            b"VEXR\x07\x00"
+            b"VEXR\x08\x00"
         );
         assert!(is_current(tmp.path(), DART));
         assert!(is_current(tmp.path(), BASELINE));

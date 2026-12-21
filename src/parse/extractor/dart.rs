@@ -205,39 +205,59 @@ pub(crate) fn call_identity<'tree>(
             (!owner_name.is_empty() && !name.is_empty()).then_some((owner, suffix, identity))
         }
         "method_invocation" => {
-            let function = node.child_by_field_name("function")?;
-            let identifiers = if function.kind() == "identifier" {
-                vec![function]
-            } else {
-                let mut identifiers = Vec::new();
-                let mut cursor = function.walk();
-                for child in function.named_children(&mut cursor) {
-                    if child.kind() == "identifier" {
-                        identifiers.push(child);
-                    }
-                }
-                identifiers
-            };
-            let owner = *identifiers.first()?;
-            let owner_name = owner.node_text(source);
-            let suffix = identifiers.get(1).copied();
-            let member = suffix.map(|n| n.node_text(source));
-            let identity = match member {
-                Some(member)
-                    if owner_name.chars().next()?.is_uppercase()
-                        || facts.has_known_member(&format!("{owner_name}.{member}")) =>
-                {
-                    format!("{owner_name}.{member}")
-                }
-                None if owner_name.chars().next().is_some_and(char::is_uppercase) => {
-                    owner_name.to_owned()
-                }
-                _ => return None,
-            };
-            (!owner_name.is_empty() && !identity.is_empty()).then_some((owner, suffix, identity))
+            method_call_identity(node.child_by_field_name("function")?, source, facts)
         }
         _ => None,
     }
+}
+
+fn method_call_identity<'tree>(
+    function: Node<'tree>,
+    source: &[u8],
+    facts: &ProjectFacts,
+) -> Option<(Node<'tree>, Option<Node<'tree>>, String)> {
+    let identifiers = if function.kind() == "identifier" {
+        vec![function]
+    } else {
+        let mut identifiers = Vec::new();
+        let mut cursor = function.walk();
+        for child in function.named_children(&mut cursor) {
+            if child.kind() == "identifier" {
+                identifiers.push(child);
+            }
+        }
+        identifiers
+    };
+    let owner = *identifiers.first()?;
+    let owner_name = owner.node_text(source);
+    let suffix = identifiers.get(1).copied();
+    let member = suffix.map(|n| n.node_text(source));
+    let identity = match member {
+        Some(member)
+            if owner_name.chars().next()?.is_uppercase()
+                || facts.has_known_member(&format!("{owner_name}.{member}")) =>
+        {
+            format!("{owner_name}.{member}")
+        }
+        None if owner_name.chars().next().is_some_and(char::is_uppercase) => owner_name.to_owned(),
+        _ => return None,
+    };
+    (!owner_name.is_empty() && !identity.is_empty()).then_some((owner, suffix, identity))
+}
+
+pub(crate) fn recovered_call_identity(
+    name: Node<'_>,
+    source: &[u8],
+    facts: &ProjectFacts,
+) -> Option<String> {
+    let selector = name.parent()?;
+    if matches!(
+        selector.kind(),
+        "unconditional_assignable_selector" | "conditional_assignable_selector"
+    ) {
+        return method_call_identity(selector, source, facts).map(|(_, _, identity)| identity);
+    }
+    None
 }
 
 fn static_method_identity(method: Node<'_>, source: &[u8]) -> Option<String> {

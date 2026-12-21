@@ -14,8 +14,12 @@ Incremental index updates retain raw qualified Dart references, calls, and
 declaration facts in the Dart parse cache and a versioned index sidecar. This
 lets updates rebind unchanged callers after declaration-only edits without
 reading or reparsing unchanged Dart source files.
-Call edges are syntactic; hierarchy edges retain `extends`, `implements`, and
-`with` relations. References use the shared identifier filter and are not
+Call edges are syntactic. Vex recovers named targets from common
+null-asserted calls such as `onTap!()` and `receiver.onTap!()`. For
+`f()()`, the edge targets `f`. The returned callable has no statically
+known target. Other forms can still be missed when the grammar produces a
+partial tree. Hierarchy edges retain `extends`, `implements`, and `with`
+relations. References use the shared identifier filter and are not
 resolved by a compiler or across imported libraries.
 
 Fixtures cover selected declarations, constructors, calls, hierarchy

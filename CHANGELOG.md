@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recover Dart call edges for null-asserted calls such as `onTap!()` and
+  for the named call in chains such as `f()()`.
+
 ## [1.28.0] - 2026-10-18
 
 ### Changed

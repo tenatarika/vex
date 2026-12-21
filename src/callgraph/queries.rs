@@ -443,6 +443,33 @@ pub(super) fn callgraph_query(lang: Language) -> Option<&'static str> {
             (declaration
               (constant_constructor_signature (identifier) @fn.name . (formal_parameter_list))) @fn.decl
 
+            ; Direct calls can flatten into an identifier and two argument
+            ; selectors. Only the first invocation has a named target.
+            (_ (identifier) @call.dart_recovered .
+              (comment)* . (selector (argument_part)) .
+              (comment)* . (selector (argument_part)))
+
+            ; The pinned grammar recovers a null-asserted call as an error
+            ; followed by its parenthesized arguments, or as a comparison
+            ; with a missing operator for a qualified receiver.
+            (_ (ERROR (null_assertion_expression
+                        . (identifier) @call.dart_recovered
+                        . (null_assertion_operator) .) .)
+               . (comment)* .
+               [(record_literal)
+                (parenthesized_expression)
+                (expression_statement . [(record_literal) (parenthesized_expression)])
+                (argument . [(record_literal) (parenthesized_expression)])])
+            (relational_expression
+              . (null_assertion_expression
+                  . [(unconditional_assignable_selector
+                       (identifier) @call.dart_recovered .)
+                     (conditional_assignable_selector
+                       (identifier) @call.dart_recovered .)]
+                  . (null_assertion_operator) .)
+              . (relational_operator (MISSING "<"))
+              . [(record_literal) (parenthesized_expression)] .)
+
             (method_invocation function: (identifier) @call.name)
             (method_invocation
               function: (unconditional_assignable_selector (identifier) @call.name .))

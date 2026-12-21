@@ -282,6 +282,47 @@ fn dart_generic_and_conditional_calls() {
 }
 
 #[test]
+fn dart_recovers_named_calls_from_postfix_expressions() {
+    let source = r#"
+void run() {
+  onTap! /* recovery crosses comments */ ();
+  client.onTap!(helper());
+  f()();
+  outer(f()(helper()));
+  final result = f()();
+  final callback = onTap!;
+  final comparison = notCalled! < (value);
+}
+dynamic chained() => f()();
+dynamic asserted() => onTap!();
+"#;
+    let mut edges: Vec<_> = extract_call_edges(source, dart())
+        .into_iter()
+        .map(|(from, _, to, _)| (from, to))
+        .collect();
+    edges.sort();
+    let expected = [
+        ("asserted", "onTap"),
+        ("chained", "f"),
+        ("run", "f"),
+        ("run", "f"),
+        ("run", "f"),
+        ("run", "helper"),
+        ("run", "helper"),
+        ("run", "onTap"),
+        ("run", "onTap"),
+        ("run", "outer"),
+    ];
+    assert_eq!(
+        edges
+            .iter()
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
 fn dart_initializer_calls_belong_to_constructor() {
     let source = "int helper() => 1; class C { final int field; C() : field = helper(); }";
     let edges = extract_call_edges(source, dart());

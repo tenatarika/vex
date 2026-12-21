@@ -346,6 +346,7 @@ fn extract_callgraph_with_tree(
     let fn_name_idx = query.capture_index_for_name("fn.name")?;
     let fn_body_idx = query.capture_index_for_name("fn.decl")?;
     let call_name_idx = query.capture_index_for_name("call.name")?;
+    let dart_recovered_idx = query.capture_index_for_name("call.dart_recovered");
     // Phase 14.2.1 — sibling-adjacency captures (TypeScript decorators,
     // Rust attribute_items). May or may not be present in this language's
     // query — `None` cleanly disables the sibling-pair branch.
@@ -419,7 +420,7 @@ fn extract_callgraph_with_tree(
                 fn_line = capture.node.start_position().row + 1;
             } else if capture.index == fn_body_idx {
                 fn_body_range = Some((capture.node.start_byte(), capture.node.end_byte()));
-            } else if capture.index == call_name_idx {
+            } else if capture.index == call_name_idx || Some(capture.index) == dart_recovered_idx {
                 // Phase 14.2.1 — skip standard `call_expression` /
                 // `(member_expression property: ...)` captures whose
                 // ancestor is a `decorator` (TypeScript) or
@@ -440,11 +441,19 @@ fn extract_callgraph_with_tree(
                     let raw = dart_facts
                         .as_ref()
                         .and_then(|facts| {
-                            crate::parse::extractor::dart::call_identity_for_capture(
-                                capture.node,
-                                content.as_bytes(),
-                                facts,
-                            )
+                            if Some(capture.index) == dart_recovered_idx {
+                                crate::parse::extractor::dart::recovered_call_identity(
+                                    capture.node,
+                                    content.as_bytes(),
+                                    facts,
+                                )
+                            } else {
+                                crate::parse::extractor::dart::call_identity_for_capture(
+                                    capture.node,
+                                    content.as_bytes(),
+                                    facts,
+                                )
+                            }
                         })
                         .unwrap_or_else(|| text.to_string());
                     if normalize_dart {
