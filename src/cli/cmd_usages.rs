@@ -402,6 +402,7 @@ fn strict_empty_reason(reader: &IndexReader, name: &str, has_edges: bool) -> Opt
     }
     let lower = name.to_lowercase();
     let mut bound = false;
+    let mut skipped_name = None;
     let mut dart = false;
     let mut unsupported = false;
     if let Some(fst) = reader.symbol_fst_reader() {
@@ -410,7 +411,8 @@ fn strict_empty_reason(reader: &IndexReader, name: &str, has_edges: bool) -> Opt
                 unsupported = true;
                 continue;
             };
-            if reader.read_string(symbol.name_offset).to_lowercase() != lower {
+            let indexed_name = reader.read_string(symbol.name_offset);
+            if indexed_name.to_lowercase() != lower {
                 continue;
             }
             match Path::new(reader.read_string(symbol.file_offset))
@@ -419,12 +421,22 @@ fn strict_empty_reason(reader: &IndexReader, name: &str, has_edges: bool) -> Opt
                 .and_then(Language::from_extension)
             {
                 Some(Language::Dart) => dart = true,
-                Some(lang) if crate::parse::scope::has_binder(lang) => bound = true,
+                Some(lang) if crate::parse::scope::has_binder(lang) => {
+                    if crate::parse::extractor::is_meaningful_identifier(indexed_name) {
+                        bound = true;
+                    } else {
+                        skipped_name = Some(indexed_name);
+                    }
+                }
                 _ => unsupported = true,
             }
         }
     }
-    if dart && !bound && !unsupported {
+    if let Some(spelling) = skipped_name {
+        Some(format!(
+            "--strict cannot confirm references to `{name}`: the binder skips the indexed spelling `{spelling}`."
+        ))
+    } else if dart && !bound && !unsupported {
         Some(format!(
             "no strict binder for Dart yet; use default `usages` for syntactic references to `{name}`."
         ))

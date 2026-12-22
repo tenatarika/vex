@@ -198,6 +198,22 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Pin a symlink's target before reading so a retargeted link cannot redirect
+/// the subsequent write to a different dotfile.
+fn json_config_target(path: &Path) -> Result<PathBuf> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => path.canonicalize().with_context(|| {
+            format!(
+                "cannot resolve config symlink {}; check its target",
+                path.display()
+            )
+        }),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(err) => Err(err).with_context(|| format!("stat {}", path.display())),
+    }
+}
+
 /// Stage the complete config in a private sibling, then replace it atomically.
 /// A predictable temp name could reuse a permissive file or follow a symlink.
 pub(crate) fn atomic_write(dest: &Path, contents: &str) -> Result<()> {
@@ -256,7 +272,8 @@ pub(crate) fn install_json(
     config_path: &Path,
     ctx: &InstallContext,
 ) -> Result<InstallOutcome> {
-    let mut root = read_or_empty_json_object(config_path)?;
+    let target = json_config_target(config_path)?;
+    let mut root = read_or_empty_json_object(&target)?;
 
     // Locate / create the root key holding server entries.
     let servers = root
@@ -284,7 +301,7 @@ pub(crate) fn install_json(
 
     servers.insert(ctx.server_name.clone(), desired);
     let rendered = serde_json::to_string_pretty(&root)? + "\n";
-    atomic_write(config_path, &rendered)?;
+    atomic_write(&target, &rendered)?;
     Ok(InstallOutcome::Installed {
         config_path: config_path.to_path_buf(),
     })
@@ -295,12 +312,8 @@ pub(crate) fn uninstall_json(
     config_path: &Path,
     server_name: &str,
 ) -> Result<UninstallOutcome> {
-    if !config_path.exists() {
-        return Ok(UninstallOutcome::NotFound {
-            config_path: config_path.to_path_buf(),
-        });
-    }
-    let mut root = read_or_empty_json_object(config_path)?;
+    let target = json_config_target(config_path)?;
+    let mut root = read_or_empty_json_object(&target)?;
     let removed = root
         .as_object_mut()
         .and_then(|o| o.get_mut(profile.root_key))
@@ -313,7 +326,7 @@ pub(crate) fn uninstall_json(
         });
     }
     let rendered = serde_json::to_string_pretty(&root)? + "\n";
-    atomic_write(config_path, &rendered)?;
+    atomic_write(&target, &rendered)?;
     Ok(UninstallOutcome::Removed {
         config_path: config_path.to_path_buf(),
     })
@@ -797,6 +810,29 @@ mod tests {
             dry_run: false,
             force: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gemini_install_and_uninstall_update_the_symlink_target() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = tmp.path().join("settings.json");
+        let target = tmp.path().join("dotfiles/gemini.json");
+        std::fs::create_dir(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, r#"{"theme":"dark"}"#).unwrap();
+        std::os::unix::fs::symlink("dotfiles/gemini.json", &cfg).unwrap();
+
+        install_json(&STDIO_PROFILE, &cfg, &make_ctx("vex", tmp.path())).unwrap();
+        assert_eq!(cfg.read_link().unwrap(), Path::new("dotfiles/gemini.json"));
+        let saved = read_or_empty_json_object(&target).unwrap();
+        assert!(saved["mcpServers"]["vex"].is_object());
+        assert_eq!(saved["theme"], "dark");
+
+        uninstall_json(&STDIO_PROFILE, &cfg, "vex").unwrap();
+        assert_eq!(cfg.read_link().unwrap(), Path::new("dotfiles/gemini.json"));
+        let saved = read_or_empty_json_object(&target).unwrap();
+        assert!(saved["mcpServers"].get("vex").is_none());
+        assert_eq!(saved["theme"], "dark");
     }
 
     #[cfg(unix)]

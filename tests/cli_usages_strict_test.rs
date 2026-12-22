@@ -107,6 +107,37 @@ fn no_strict_does_not_print_warning() {
 }
 
 #[test]
+fn strict_checks_python_definition_spelling_for_binder_coverage() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join(".vex.toml"), "local_cache = true\n").unwrap();
+    std::fs::write(
+        dir.join("app.py"),
+        "def compute():\n    pass\n\ndef compute_value():\n    pass\n\ndef run_job():\n    compute()\n    compute_value()\n",
+    )
+    .unwrap();
+    vex_in(dir).arg("index").assert().success();
+    for query in ["compute", "Compute"] {
+        vex_in(dir)
+            .args(["usages", query, "--strict"])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(
+                "binder skips the indexed spelling `compute`",
+            ));
+    }
+    let result = vex_in(dir)
+        .args(["usages", "compute_value", "--strict", "--format", "json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["results"],
+        serde_json::json!([{"path":"app.py","line":9}])
+    );
+}
+
+#[test]
 fn strict_zero_edges_returns_empty_for_binder_languages() {
     for (file, source) in [
         ("a.go", "package main\nfunc payment_processor() {}\n"),
