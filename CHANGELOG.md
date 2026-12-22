@@ -18,13 +18,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - JSON and TOML MCP installers leave existing server names alone unless
   `--force` is set. Dry runs preview only the proposed entry. Codex
-  install, list and uninstall now respect `CODEX_HOME`.
+  install, list and uninstall now respect `CODEX_HOME`. File-based installers
+  stage writes privately and preserve existing Unix access permissions.
 - MCP `find_symbol` now uses `search --exact` instead of returning related
   code when a definition is absent. Upgrade `vex` and `vex-mcp` together;
   use `search` for partial names and ranked results.
 - `usages --strict` reports an empty result for binder-supported definitions
   on a v9 index with zero resolved references. Unrelated references no longer
-  mask missing binder coverage for an unsupported definition.
+  mask missing binder coverage for an unsupported or absent definition.
 
 - Preserve documentation for unchanged symbols when `vex update` rebuilds BM25.
 

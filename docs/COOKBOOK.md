@@ -28,6 +28,8 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 | One-shot PR-impact context                   | `bundle(mode="pr-impact", base="origin/main")`     | Reading every changed file         |
 | Follow a call across a **language boundary** | `grep(pattern="<shared route/topic/key>")` — see Recipe 6 | `usages` / `callers` (no cross-language edges exist) |
 
+**Semantic fallback:** `find_similar` asks for semantic ranking, but without embeddings it can still return lexical matches. Check `_meta["vex.dev/semantic_channel"]` for `index_lacks_vectors`; build with `semantic=true` for meaning-based ranking.
+
 **Guideline**: prefer one tool with the right args over many tool calls. `bundle` exists specifically to collapse 4-round-trip "show + callers + callees + similar" chains into one call.
 
 ## FAQ — `vex search Foo` returned the wrong things
@@ -43,13 +45,13 @@ By default `vex search` ranks related code. Use `vex search --exact compile_quer
 
 **Fix (in order of precision)**:
 1. **`vex check <name>`** — fastest existence probe (bloom prefilter, ~10 µs); answers "is this defined here?" yes/no.
-2. **`vex show <name>`** — extract definition body; returns nothing if undefined.
+2. **`vex search --exact <name>`** — verify the name and path, then use `vex show <name>` for the body. `show` can return prefix or fuzzy matches.
 3. **`vex usages <name> --strict`** — scope-bound references. For external names, also check plain `usages` and `grep`.
 4. **`vex outline <file>`** — list every symbol defined in one file when you suspect the symbol's location.
 5. **`vex search <query>`** — only when you want ranked relevance, not exact lookup.
 
 **Decision rule for agents**:
-- "Find the definition of X" → `check` → `show`
+- "Find the definition of X" → `find_symbol` → verify name and path → `show`
 - "Find all references to X" → `usages --strict`
 - "Find symbols similar to a known X" → `similar` (post-`show` on a known seed)
 - "Find code relevant to topic Y" → `search`
@@ -93,14 +95,16 @@ By default `vex search` ranks related code. Use `vex search --exact compile_quer
 
 **Tool sequence**:
 
-1. `show(symbols=["OldName"])` — confirm the definition is the one you intend to change.
+1. `find_symbol(symbol="OldName")` — choose the definition by spelling, case, path and line. If it is absent, stop. The lookup is case-insensitive.
+   - Inspect the body with `show(symbols=["OldName"], include=["src/example.py"])`, substituting the chosen path.
+   - Compare the returned name (including case), path and start line with the chosen definition. Even in one file, `show` can select a different case variant, prefix or fuzzy match. If they differ, read the source at the chosen line instead.
 2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (for other languages, omit `strict`).
 3. For each unique caller file in the result set, optionally `show(symbols=["<caller_symbol>"], head=20)` — head-only views are usually enough to plan the rename.
 4. Apply the rename in your editor.
 5. `usages(symbol="OldName")` and `grep` — check for stale references, including ones no longer bound after the rename.
 6. `usages(symbol="NewName", strict=true)` — should return the migrated set. Quick sanity check.
 
-**Empty vs unavailable:** on a v9 index, a binder-supported definition can have zero resolved references even when the entire index has no edges. An empty result is not proof of non-use. If binder coverage is unavailable, cross-check with plain `usages`, `grep` and `callers`.
+**Empty vs unavailable:** on a v9 index, a binder-supported definition can have zero resolved references even when the entire index has no edges. An empty result is not proof of non-use. If the name has no indexed definition or binder coverage is unavailable, cross-check with plain `usages`, `grep` and `callers`.
 
 **Why this chain**:
 - Step 2 with `strict=true` is the difference between "I think I got them all" and "the binder says I got them all." On a 50k-LOC Rust crate, `--strict` typically drops 30-60% of text-scan false hits.
@@ -109,7 +113,7 @@ By default `vex search` ranks related code. Use `vex search --exact compile_quer
 
 **Variants**:
 - For function signature changes (not just renames), follow up `callers("OldName")` and `show` each caller to inspect call sites for arity / type compatibility before applying the change.
-- For moves across modules, use `show` after the move to confirm the new location is what you expect.
+- For moves across modules, use `find_symbol` after the move to confirm the new location.
 
 ## Recipe 3 — PR-impact analysis
 

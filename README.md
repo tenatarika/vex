@@ -567,7 +567,9 @@ breadth for precision on the eight binder languages. v3 / v4 indexes
 predating the binder bail with a "re-run `vex index`" message.
 On v9 indexes, a binder-supported definition with no resolved references
 returns an empty result even when the entire index has zero edges. This
-does not rule out dynamic dispatch or unresolved imports.
+does not rule out dynamic dispatch or unresolved imports. If the definition
+is missing from the index, strict lookup reports it as unavailable regardless
+of references to other symbols. Omit `--strict` for syntactic matches.
 
 ### Structural Patterns (`vex pattern`)
 
@@ -884,10 +886,10 @@ For other calls, `project_root` overrides `VEX_ROOT`, which defaults to the serv
 **MCP Tools (28):**
 - `search` — 3-way hybrid (structural + BM25 + semantic); accepts `filter_path` / `include` / `exclude` / `kind` / `context_path` / `no_bm25` / `why` / metadata filters / diff-scope (`since` / `since_branched` / `changed_only`)
 - `find_symbol` — up to 10 complete-name matches (case-insensitive); use `search` for partial names and `show` for bodies
-- `find_similar` — ranked search with the semantic channel enabled, limited to 10 hits
+- `find_similar` — up to 10 ranked hits; without embeddings, falls back to lexical matches (`index_lacks_vectors`)
 - `similar` — nearest neighbors of an existing symbol (`explain` adds Jaccard + diff); diff-scope
 - `duplicates` — near-duplicate symbol pairs (`explain` shows what differs); diff-scope
-- `show` — extract symbol body from source; Phase 13.3 truncation flags (`signature_only` / `head` / `no_body` / `collapsed`, mutually exclusive)
+- `show` — extract symbol body from source (compare name, case, path and start line with the intended `find_symbol` result before editing); Phase 13.3 truncation flags (`signature_only` / `head` / `no_body` / `collapsed`, mutually exclusive)
 - `outline` — file structure
 - `usages` — find all references to a symbol; `filter_path` / `strict` / `why`
 - `impact` — delete-safety blast radius (verdict + per-channel evidence); `depth` / `exclude_docs`

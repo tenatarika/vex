@@ -210,7 +210,7 @@ expression: descriptors
     "name": "find_symbol"
   },
   {
-    "description": "Search by natural-language description (e.g. payment processing) with semantic and lexical ranking. Equivalent to search with semantic=true and limit=10. Requires an index built with semantic=true.",
+    "description": "Search by natural-language description (e.g. payment processing). Equivalent to search with semantic=true and limit=10. Without embeddings, returns lexical matches only (_meta.vex.dev/semantic_channel=index_lacks_vectors). Build the index with semantic=true for semantic ranking.",
     "inputSchema": {
       "properties": {
         "async_update": {
@@ -288,7 +288,7 @@ expression: descriptors
     "name": "outline"
   },
   {
-    "description": "Build or rebuild the vex index from scratch. Run once per project; use `update` afterward for incremental refreshes. Set semantic=true to also generate embeddings (slower; required for find_similar / similar / duplicates).",
+    "description": "Build or rebuild the vex index from scratch. Run once per project; use `update` afterward for incremental refreshes. Set semantic=true to also generate embeddings (slower; required for semantic ranking in find_similar and for similar / duplicates).",
     "inputSchema": {
       "properties": {
         "device": {
@@ -396,7 +396,7 @@ expression: descriptors
     "name": "eval"
   },
   {
-    "description": "Extract the full source body of one or more symbols by name (function, class, struct, etc.) using cached symbol byte-offsets (~4ms per symbol). Use this for specific definitions instead of reading whole files. Pass multiple names in the symbols array to batch lookups. Phase 13.3 truncation: `signature_only` (signature line only), `head` (first N body lines), `no_body` (signature + leading doc only), `collapsed` (collapse nested methods — v1.9 NO-OP). Also supports `filter_path` (substring path filter), `kind` (kind-restrict), `context_path` (proximity hint), and `no_stale_check`.",
+    "description": "Extract the full source body of one or more symbols by name (function, class, struct, etc.) using cached symbol byte-offsets (~4ms per symbol). May return a case variant, prefix or fuzzy match. Before editing, compare the returned name, path and start line with the selected find_symbol result. Pass multiple names in the symbols array to batch lookups. Phase 13.3 truncation: `signature_only` (signature line only), `head` (first N body lines), `no_body` (signature + leading doc only), `collapsed` (collapse nested methods — v1.9 NO-OP). Also supports `filter_path` (substring path filter), `kind` (kind-restrict), `context_path` (proximity hint), and `no_stale_check`.",
     "inputSchema": {
       "properties": {
         "async_update": {
@@ -577,7 +577,7 @@ expression: descriptors
         },
         "strict": {
           "default": false,
-          "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when binder coverage is unavailable.",
+          "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when no definition is indexed or binder coverage is unavailable.",
           "type": "boolean"
         },
         "symbol": {

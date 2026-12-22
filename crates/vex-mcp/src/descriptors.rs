@@ -116,7 +116,7 @@ pub(crate) fn tool_descriptors() -> Value {
         },
         {
             "name": "find_similar",
-            "description": "Search by natural-language description (e.g. payment processing) with semantic and lexical ranking. Equivalent to search with semantic=true and limit=10. Requires an index built with semantic=true.",
+            "description": "Search by natural-language description (e.g. payment processing). Equivalent to search with semantic=true and limit=10. Without embeddings, returns lexical matches only (_meta.vex.dev/semantic_channel=index_lacks_vectors). Build the index with semantic=true for semantic ranking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -147,7 +147,7 @@ pub(crate) fn tool_descriptors() -> Value {
         },
         {
             "name": "index",
-            "description": "Build or rebuild the vex index from scratch. Run once per project; use `update` afterward for incremental refreshes. Set semantic=true to also generate embeddings (slower; required for find_similar / similar / duplicates).",
+            "description": "Build or rebuild the vex index from scratch. Run once per project; use `update` afterward for incremental refreshes. Set semantic=true to also generate embeddings (slower; required for semantic ranking in find_similar and for similar / duplicates).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -198,7 +198,7 @@ pub(crate) fn tool_descriptors() -> Value {
         },
         {
             "name": "show",
-            "description": "Extract the full source body of one or more symbols by name (function, class, struct, etc.) using cached symbol byte-offsets (~4ms per symbol). Use this for specific definitions instead of reading whole files. Pass multiple names in the symbols array to batch lookups. Phase 13.3 truncation: `signature_only` (signature line only), `head` (first N body lines), `no_body` (signature + leading doc only), `collapsed` (collapse nested methods — v1.9 NO-OP). Also supports `filter_path` (substring path filter), `kind` (kind-restrict), `context_path` (proximity hint), and `no_stale_check`.",
+            "description": "Extract the full source body of one or more symbols by name (function, class, struct, etc.) using cached symbol byte-offsets (~4ms per symbol). May return a case variant, prefix or fuzzy match. Before editing, compare the returned name, path and start line with the selected find_symbol result. Pass multiple names in the symbols array to batch lookups. Phase 13.3 truncation: `signature_only` (signature line only), `head` (first N body lines), `no_body` (signature + leading doc only), `collapsed` (collapse nested methods — v1.9 NO-OP). Also supports `filter_path` (substring path filter), `kind` (kind-restrict), `context_path` (proximity hint), and `no_stale_check`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -232,7 +232,7 @@ pub(crate) fn tool_descriptors() -> Value {
                     "symbol": { "type": "string", "description": "Exact symbol name to find references to — canonical key (v1.7+)." },
                     "name": { "type": "string", "description": "DEPRECATED — use `symbol`. Pre-v1.7 alias, still accepted; emits a deprecated_args notice in _meta." },
                     "limit": { "type": "integer", "description": "Max results", "default": 50 },
-                    "strict": { "type": "boolean", "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when binder coverage is unavailable.", "default": false },
+                    "strict": { "type": "boolean", "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when no definition is indexed or binder coverage is unavailable.", "default": false },
                     "why": { "type": "boolean", "description": "Surface a JSON trace under `_meta.why`: mode (strict/fst_lookup), mode_legacy (back-compat alias for v1.9.x consumers, removed in v1.12), hits before/after path filter, prefix-suggestion count when no exact hits, def_site_dropped / docs_dropped counts (v1.20.0), filter snapshot.", "default": false },
                     "include_self": { "type": "boolean", "description": "(non-strict only) Keep the row at the symbol's own definition line. v1.20.0+ strips it by default — `find all callers` queries don't want the declaration showing up as a usage. No-op when `strict=true` (the scope-binder excludes the def-site by construction).", "default": false },
                     "include_docs": { "type": "boolean", "description": "(non-strict only) Keep matches in `*.md` / `*.markdown` / `*.txt` / `*.rst` / `*.adoc` files. v1.20.0+ strips them by default — README/CHANGELOG mentions of a symbol are prose, not callers. No-op when `strict=true`.", "default": false },

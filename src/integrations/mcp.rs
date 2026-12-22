@@ -9,7 +9,7 @@
 //! The configurator is **idempotent** and **format-respectful**: every
 //! file-based handler reads the agent's existing config (if any), merges a single
 //! `vex` server entry without disturbing siblings, and writes back
-//! atomically (`.tmp` + rename). When the name already exists and `--force` is
+//! atomically (private temporary file + rename). When the name already exists and `--force` is
 //! absent the handler returns [`InstallOutcome::AlreadyExists`]
 //! instead of touching the file at all.
 //!
@@ -198,38 +198,39 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Write `contents` to `dest` atomically: first to a sibling `.tmp`
-/// file, fsync, then rename. Mirrors the convention in
-/// `store::writer` and `embed::cache::EmbedCache::save` — a crash
-/// mid-write can never leave a half-rendered config behind.
+/// Stage the complete config in a private sibling, then replace it atomically.
+/// A predictable temp name could reuse a permissive file or follow a symlink.
 pub(crate) fn atomic_write(dest: &Path, contents: &str) -> Result<()> {
     use std::io::Write;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create parent dir for {}", dest.display()))?;
-    }
-    let tmp = dest.with_extension({
-        let mut s = dest
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default()
-            .to_string();
-        if !s.is_empty() {
-            s.push('.');
-        }
-        s.push_str("tmp");
-        s
-    });
+    let parent = dest.parent().context("missing config parent directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("create parent dir for {}", dest.display()))?;
+
+    // NamedTempFile creates a new file with mode 0600 on Unix. Keep it
+    // private while writing, then restore any existing access permissions.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("stage config for {}", dest.display()))?;
+    tmp.write_all(contents.as_bytes())
+        .with_context(|| format!("write config for {}", dest.display()))?;
+    #[cfg(unix)]
     {
-        let mut file =
-            std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("write {}", tmp.display()))?;
-        file.sync_all()
-            .with_context(|| format!("fsync {}", tmp.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(dest) {
+            Ok(meta) => {
+                let mode = meta.permissions().mode() & 0o777;
+                tmp.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(mode))
+                    .with_context(|| format!("preserve permissions for {}", dest.display()))?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).with_context(|| format!("stat {}", dest.display())),
+        }
     }
-    std::fs::rename(&tmp, dest)
-        .with_context(|| format!("rename {} → {}", tmp.display(), dest.display()))?;
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("fsync config for {}", dest.display()))?;
+    tmp.persist(dest)
+        .with_context(|| format!("replace {}", dest.display()))?;
     Ok(())
 }
 
@@ -796,6 +797,37 @@ mod tests {
             dry_run: false,
             force: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gemini_settings_keep_their_mode_on_install_and_uninstall() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let cfg = tmp.path().join("settings.json");
+        let ctx = make_ctx("vex", tmp.path());
+        let mode = || std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777;
+        install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
+        assert_eq!(mode() & 0o077, 0, "new config must be private");
+        for original in [0o600, 0o640] {
+            std::fs::write(&cfg, r#"{"mcpServers":{"other":{"env":{"TOKEN":"demo"}}}}"#).unwrap();
+            std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(original)).unwrap();
+            install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
+            assert_eq!(mode(), original);
+            uninstall_json(&STDIO_PROFILE, &cfg, "vex").unwrap();
+            assert_eq!(mode(), original);
+            let saved = read_or_empty_json_object(&cfg).unwrap();
+            assert_eq!(saved["mcpServers"]["other"]["env"]["TOKEN"], "demo");
+        }
+    }
+
+    #[test]
+    fn atomic_write_leaves_unrelated_tmp_file_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let sibling = tmp.path().join("settings.json.tmp");
+        std::fs::write(&sibling, "unrelated").unwrap();
+        atomic_write(&tmp.path().join("settings.json"), "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "unrelated");
     }
 
     #[test]

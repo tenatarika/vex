@@ -37,7 +37,7 @@ Use [vex](https://github.com/tenatarika/vex) from the project root for symbol lo
 | Symbol-level diff vs base           | `vex diff --base <trunk-ref>`      |
 | Near-duplicate / similar symbols    | `vex similar <Symbol>`             |
 
-`vex check` reports existence, not locations. Use `vex show` for the definition. Ranked `vex search` can return callers or imports even when no definition matches. For meaning-based search, build with `vex index --semantic` and query with `vex search "<phrase>" --semantic`.
+`vex check` reports existence, not locations. Before editing, compare the name, path and start line from `vex show` with the intended `vex search --exact` result; `show` may return a case variant, prefix or fuzzy match. Ranked `vex search` can return callers or imports even when no definition matches. For meaning-based search, build with `vex index --semantic` and query with `vex search "<phrase>" --semantic`.
 
 For refactors, `vex usages --strict` filters out unrelated text using scope information. An empty result means no resolved references. Cross-check with plain `vex usages` for unsupported languages, dynamic calls or unresolved imports.
 

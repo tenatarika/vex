@@ -428,9 +428,13 @@ fn strict_empty_reason(reader: &IndexReader, name: &str, has_edges: bool) -> Opt
         Some(format!(
             "no strict binder for Dart yet; use default `usages` for syntactic references to `{name}`."
         ))
-    } else if unsupported || dart || (!bound && !has_edges) {
+    } else if unsupported || dart {
         Some(format!(
             "--strict has no resolved references and cannot confirm binder coverage for `{name}`. Use default `usages` for syntactic references."
+        ))
+    } else if !bound {
+        Some(format!(
+            "--strict found no indexed definition for `{name}`. Use default `usages` for syntactic references."
         ))
     } else {
         None

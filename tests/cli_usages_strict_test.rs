@@ -131,6 +131,50 @@ fn strict_zero_edges_returns_empty_for_binder_languages() {
 }
 
 #[test]
+fn external_symbol_stays_unavailable_with_unrelated_edges() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join(".vex.toml"), "local_cache = true\n").unwrap();
+    std::fs::write(
+        dir.join("app.py"),
+        "def run_job():\n    return missing_dependency()\n",
+    )
+    .unwrap();
+    for unrelated in [false, true] {
+        if unrelated {
+            std::fs::write(
+                dir.join("lib.rs"),
+                "pub fn payment_processor() {}\nfn caller_fn() { payment_processor(); }\n",
+            )
+            .unwrap();
+        }
+        vex_in(dir).arg("index").assert().success();
+        if unrelated {
+            vex_in(dir)
+                .args(["usages", "payment_processor", "--strict"])
+                .assert()
+                .success();
+        }
+        let result = vex_in(dir)
+            .args([
+                "usages",
+                "missing_dependency",
+                "--strict",
+                "--format",
+                "json",
+            ])
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(stderr.contains("no indexed definition"), "{stderr}");
+        vex_in(dir)
+            .args(["usages", "missing_dependency"])
+            .assert()
+            .success();
+    }
+}
+
+#[test]
 fn strict_explains_dart_only_symbol_without_binder_edges() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join(".vex.toml"), "local_cache = true\n").unwrap();

@@ -15,14 +15,14 @@ Use these commands from the repository root in any shell-capable agent. For Code
 
 - `vex check "SymbolName"` — **does it exist?** Reports hit/miss only, no locations; bypasses the ranker. Always reach here FIRST when you have a literal name to find. `vex check "A" "B" "C"` for batch. Returns only yes/no per symbol.
 - `vex search "SymbolName" --exact` — list locations by complete name (case-insensitive), without fuzzy, BM25 or semantic fallback. MCP: `find_symbol(symbol="SymbolName")`.
-- `vex show "SymbolName"` — extract the symbol body without reading the whole file. `vex show "A" "B" "C"` for multiple in one call.
+- `vex show "SymbolName"` — extract the symbol body without reading the whole file. Before editing, compare the returned name, path and start line with the intended `vex search --exact` result; `show` allows case variants, prefix and fuzzy matches. `vex show "A" "B" "C"` for multiple in one call.
 - `vex usages "SymbolName" --strict` — **type-aware refs from the scope binder**; drops string-literal / comment / wrong-scope noise. Cross-file imports resolved for Rust, TypeScript, Python, C#, C++, Go, Java, Kotlin (omit `--strict` for other languages).
 - `vex usages "SymbolName"` — same lookup without the binder; text-scan baseline.
 
 ### Fuzzy / keyword exploration (you don't know the exact name)
 
 - `vex search "timeout retry"` — multi-word / keyword search via FST + BM25 + semantic RRF fusion. Use for "find me something about X". **Returns ranked NEIGHBORS** when no symbol literally matches — that's the design, not a bug. For "I know the name, just find it" use `vex check` instead.
-- `vex search "handle alert" --semantic` — search by meaning (requires `--semantic` index).
+- `vex search "handle alert" --semantic` — search by meaning; without embeddings, results are lexical only.
 - `vex grep "pattern"` — regex content search; use when you need TEXT (string literals, comments, config values), not symbols.
 - `vex outline path/to/file.py` — file structure overview.
 
