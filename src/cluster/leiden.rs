@@ -412,8 +412,7 @@ fn local_moving(graph: &LeidenGraph, seed: Option<&[u32]>, res: Resolution) -> V
             community_size[target_usize] += i64::from(graph.sizes[vi]);
             comm[vi] = target;
 
-            for e in start..end {
-                let u = graph.neighbors[e];
+            for &u in &graph.neighbors[start..end] {
                 if comm[u as usize] != target && !in_queue[u as usize] {
                     in_queue[u as usize] = true;
                     queue.push_back(u);
@@ -774,8 +773,7 @@ pub fn is_partition_connected(graph: &LeidenGraph, assignment: &[u32]) -> bool {
             let vi = v as usize;
             let s = graph.offsets[vi] as usize;
             let e = graph.offsets[vi + 1] as usize;
-            for edge in s..e {
-                let u = graph.neighbors[edge];
+            for &u in &graph.neighbors[s..e] {
                 if in_cluster[u as usize] && !visited[u as usize] {
                     visited[u as usize] = true;
                     count += 1;

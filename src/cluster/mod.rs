@@ -430,11 +430,11 @@ mod tests {
         let ca = out.assign[0];
         let cb = out.assign[5];
         assert_ne!(ca, cb);
-        for i in 0..5 {
-            assert_eq!(out.assign[i], ca);
+        for &assigned in &out.assign[..5] {
+            assert_eq!(assigned, ca);
         }
-        for i in 5..10 {
-            assert_eq!(out.assign[i], cb);
+        for &assigned in &out.assign[5..10] {
+            assert_eq!(assigned, cb);
         }
     }
 
