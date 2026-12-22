@@ -6,7 +6,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `vex mcp install|list|uninstall --agent gemini-cli` manages Gemini CLI's
+  user registration, including custom `GEMINI_CLI_HOME` profiles. The
+  setup guide now covers Codex, Gemini CLI and Claude Code together.
+- `vex search --exact` looks up complete symbol names case-insensitively
+  without fuzzy, BM25 or semantic fallback.
+
 ### Fixed
+
+- JSON and TOML MCP installers leave existing server names alone unless
+  `--force` is set. Dry runs preview only the proposed entry. Codex
+  install, list and uninstall now respect `CODEX_HOME`.
+- MCP `find_symbol` now uses `search --exact` instead of returning related
+  code when a definition is absent. Upgrade `vex` and `vex-mcp` together;
+  use `search` for partial names and ranked results.
+- `usages --strict` reports an empty result for binder-supported definitions
+  on a v9 index with zero resolved references. Unrelated references no longer
+  mask missing binder coverage for an unsupported definition.
 
 - Preserve documentation for unchanged symbols when `vex update` rebuilds BM25.
 
