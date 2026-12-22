@@ -880,8 +880,8 @@ For other calls, `project_root` overrides `VEX_ROOT`, which defaults to the serv
 
 **MCP Tools (28):**
 - `search` — 3-way hybrid (structural + BM25 + semantic); accepts `filter_path` / `include` / `exclude` / `kind` / `context_path` / `no_bm25` / `why` / metadata filters / diff-scope (`since` / `since_branched` / `changed_only`)
-- `find_symbol` — exact name lookup
-- `find_similar` — semantic search by free-form description
+- `find_symbol` — ranked name lookup; use `check` for exact existence and `show` for definitions
+- `find_similar` — ranked search with the semantic channel enabled, limited to 10 hits
 - `similar` — nearest neighbors of an existing symbol (`explain` adds Jaccard + diff); diff-scope
 - `duplicates` — near-duplicate symbol pairs (`explain` shows what differs); diff-scope
 - `show` — extract symbol body from source; Phase 13.3 truncation flags (`signature_only` / `head` / `no_body` / `collapsed`, mutually exclusive)
@@ -921,8 +921,9 @@ The schemas follow a canonical vocabulary (`query` / `symbol` / `symbols` / `pat
 ```bash
 vex mcp install --agent cursor       # or any of: claude-code, codex-cli, windsurf, cline, continue, zed
 vex mcp install --agent all          # fan out across every supported agent
-vex mcp install --agent cursor --dry-run   # preview the post-merge config without writing
 ```
+
+Check the [installer caveats](integrations/README.md#built-in-installer-fixed-default-root) before using an existing config: custom server settings can be replaced and dry runs can print sensitive values.
 
 The installer sets `VEX_ROOT` to the current directory unless you supply `--project-root`. For supported file-based clients it merges a `vex` entry; for Claude Code it invokes `claude mcp add`. `vex mcp list` and `vex mcp uninstall --agent <id>` cover the built-in clients only, not Gemini CLI.
 

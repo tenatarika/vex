@@ -10,8 +10,8 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 
 | You want to…                                 | Reach for                                          | Not                                |
 | -------------------------------------------- | -------------------------------------------------- | ---------------------------------- |
-| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` or `check(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
-| Fuzzy / partial / signature snippet          | `search(query="X")`                                | `find_symbol` (exact only)         |
+| Locate a specific named symbol (exact name)  | `check(symbols=["X"])` then `show(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
+| Fuzzy / partial / signature snippet          | `search(query="X")`                                | `check` (exact only)         |
 | Search by meaning / description              | `find_similar(query="…description…")`              | `search` without `semantic=true`            |
 | Get the body of a known symbol               | `show(symbols=["X"])`                              | Reading the whole file           |
 | Find every reference to a symbol             | `usages(symbol="X", strict=true)`                  | `grep` (false hits in strings)     |
@@ -65,7 +65,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Tool sequence (present-state)**:
 
-1. `find_symbol(symbol="process_payment")` — confirm it exists and locate definition. Returns one or more matches if overloaded.
+1. `show(symbols=["process_payment"], signature_only=true, limit=10)` — locate definitions and compare overloads.
 2. `bundle(mode="symbol", symbol="process_payment", callers_max=10, callees_max=10, similar_max=5)` — one call returns the body, the top callers, the top callees, and semantically-similar symbols. Defaults give an LLM-sized context (~3-5k tokens).
 
 **Tool sequence (historical, v1.15.0+)**:
@@ -79,7 +79,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **When to deviate**:
 - If you only need the body (no relations or history), `show(symbols=["process_payment"], head=40)` is cheapest.
-- If the symbol is overloaded across files, follow up with `find_symbol` and disambiguate by `path`.
+- If the symbol is overloaded across files, use `show` with `filter_path` to narrow the results.
 - For a transitive reachability check (who eventually calls this), add `reachable(target="process_payment")` — but expect a wider set than `callers`.
 - If `history` returns empty but you know the symbol existed: try `--no-index` (forces the walker, which may have a different match policy) or check `vex status` for a `History: no` line meaning the section isn't built.
 - For symbols whose name has been **deleted** from HEAD: the indexed path finds them (NEW capability vs walker); the walker can't because its `git grep` probe runs at HEAD and finds nothing.
@@ -93,12 +93,14 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Tool sequence**:
 
-1. `find_symbol(symbol="OldName")` — confirm the symbol exists and you have the right one.
+1. `show(symbols=["OldName"])` — confirm the definition is the one you intend to change.
 2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (other languages fall back to text-scan and the response signals that).
 3. For each unique caller file in the result set, optionally `show(symbols=["<caller_symbol>"], head=20)` — head-only views are usually enough to plan the rename.
-4. Apply the rename (`Edit` / your editor of choice).
+4. Apply the rename in your editor.
 5. `usages(symbol="OldName", strict=true)` again — must return empty. If anything remains, either the binder couldn't resolve it (look at the response `signals`) or you missed a manual edit.
 6. `usages(symbol="NewName", strict=true)` — should return the migrated set. Quick sanity check.
+
+**If strict references are unavailable:** a fresh index with no resolved reference edges can still report an error. This is not a successful empty result. Cross-check with plain `usages`, `grep` and `callers` rather than repeatedly rebuilding.
 
 **Why this chain**:
 - Step 2 with `strict=true` is the difference between "I think I got them all" and "the binder says I got them all." On a 50k-LOC Rust crate, `--strict` typically drops 30-60% of text-scan false hits.
@@ -107,7 +109,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Variants**:
 - For function signature changes (not just renames), follow up `callers("OldName")` and `show` each caller to inspect call sites for arity / type compatibility before applying the change.
-- For moves across modules, `find_symbol` after the move to confirm the new location is what you expect.
+- For moves across modules, use `show` after the move to confirm the new location is what you expect.
 
 ## Recipe 3 — PR-impact analysis
 
@@ -142,7 +144,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 1. `duplicates(explain=true, threshold=0.85, limit=50)` — semantic near-duplicate symbol pairs across the repo. `explain=true` surfaces identifier-overlap (Jaccard) + a unified diff per pair, so you can tell at a glance whether the pair is a real dupe vs two methods that just share helpers. Default `threshold=0.9` (lower to 0.85 for a wider net); `limit` caps how many pairs come back (default 50).
 2. For each suspect from step 1, `usages(symbol="<name>", strict=true)` on both members of the pair. If one has zero callers, you've found a consolidation candidate (delete the unused one, retarget callers to the survivor).
-3. For "unused" candidates not surfaced by `duplicates`, the search shape is `find_symbol` + `usages` per suspect; the cheaper sweep is `search(query="…likely-stale-substring…")` to surface candidates first, then verify with `usages --strict`.
+3. For "unused" candidates not surfaced by `duplicates`, use `check` + `usages` per suspect; the cheaper sweep is `search(query="…likely-stale-substring…")` to surface candidates first, then verify with `usages --strict`.
 4. `callers(symbol="<suspect>")` — verification that the zero-usages result wasn't a false negative on the binder coverage matrix (dynamic dispatch / reflection / generated code can be invisible — see [`docs/LIMITATIONS.md`](LIMITATIONS.md)).
 
 **Why explain matters**: bare `duplicates` returns pairs; `explain=true` returns *why*. A reviewer looking at a 50-pair response can scan Jaccard scores + diffs in seconds; bare pairs require opening each file. The cost of `explain=true` is one extra Jaccard pass over the matched pairs, which dominates the wall-clock only on very large `top_n`.

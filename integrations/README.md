@@ -22,9 +22,14 @@ Restart the client. Ask it to call `capabilities` (no index needed), then `statu
 
 ### Built-in installer (fixed default root)
 
+Prefer the client commands above for existing configurations. In vex 1.28.0,
+the Codex installer targets `~/.codex/config.toml` even with a custom
+`CODEX_HOME`. A differing entry named `vex` can be replaced without
+`--force`. File-based `--dry-run` previews can print the entire config,
+including unrelated servers' environment values. Don't share that output.
+
 ```bash
-vex mcp install --agent codex-cli --dry-run  # preview from the desired project
-vex mcp install --agent codex-cli            # or claude-code, cursor, windsurf, cline, continue, zed
+vex mcp install --agent codex-cli  # new entry, defaulting to this project
 vex mcp uninstall --agent codex-cli
 vex mcp list
 ```
@@ -48,7 +53,7 @@ Gemini CLI is not a built-in target, including with `--agent all`. Use its comma
 
 - **Cursor** — project-scoped config (`<project>/.cursor/mcp.json`) wins over global (`~/.cursor/mcp.json`) when both are present. Restart Cursor after editing.
 - **Codex** — set `tool_timeout_sec` in the server table if the first semantic index exceeds the tool deadline. `startup_timeout_sec` is for connecting to the server, not indexing.
-- **Gemini CLI** — `gemini mcp add` defaults to project scope. Use `--scope user` for all projects and `/mcp` inside a session to check discovery.
+- **Gemini CLI** — `gemini mcp add` defaults to project scope. Use `--scope user` for all projects and `/mcp` inside a session to check discovery. In an untrusted folder even user-level servers can appear as **Disabled**. Review the folder's trust status before troubleshooting the binary.
 - **Cline** — `disabled` and `autoApprove` are Cline-specific. `autoApprove: ["search", "show"]` whitelists read-only tools to skip per-call confirmation; the default is prompt-every-time.
 - **Continue.dev** — MCP servers are only active in **Agent** mode (not Chat / Edit / Autocomplete).
 - **Zed** — MCP tools surface as **context servers** in the Agent Panel. Verify with the status indicator (green dot = active).
