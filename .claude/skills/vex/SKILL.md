@@ -1,20 +1,20 @@
 ---
 name: vex
-description: Reference for the `vex` code-search CLI — symbol search, usages (text + scope-bound `--strict`), structural AST patterns, call graph, semantic search, and content grep. Activates when picking the right vex subcommand, recalling filter flags, or checking the cross-file binder coverage matrix. Use whenever you'd otherwise reach for Read / Grep / Glob to locate code.
+description: Reference for the `vex` code-search CLI — symbol search, usages (text + scope-bound `--strict`), structural AST patterns, call graph, semantic search, and content grep. Use when picking a vex subcommand, recalling filter flags, or checking cross-file binder coverage.
 ---
 
 # vex — Code Search Reference
 
 `vex` is a fast hybrid structural + semantic code search CLI. Source is parsed via tree-sitter, symbols stored in an mmap'd binary format. Supports exact name lookup (FST + bloom), structural AST patterns, persistent call graph, semantic similarity (HNSW + ONNX), and regex content search.
 
-**Always prefer `vex` over Read / Grep / Glob for code lookup** — faster (~4ms typical), scope-aware, and avoids dragging whole files into context.
+Use these commands from the repository root in any shell-capable agent. For Codex, Gemini CLI or Claude Code over MCP, see [client setup](../../../integrations/README.md) and [tool arguments](../../../docs/MCP-SCHEMA.md).
 
 ## Core Commands
 
 ### Exact symbol lookup (you know the name)
 
 - `vex check "SymbolName"` — **does it exist?** Reports hit/miss only, no locations; bypasses the ranker. Always reach here FIRST when you have a literal name to find. `vex check "A" "B" "C"` for batch. Returns only yes/no per symbol (path:line lookup requires `vex show`).
-- `vex show "SymbolName"` — extract the symbol body (**use INSTEAD of `Read` for specific symbols**). `vex show "A" "B" "C"` for multiple in one call.
+- `vex show "SymbolName"` — extract the symbol body without reading the whole file. `vex show "A" "B" "C"` for multiple in one call.
 - `vex usages "SymbolName" --strict` — **type-aware refs from the scope binder**; drops string-literal / comment / wrong-scope noise. Cross-file imports resolved for Rust, TypeScript, Python, C#, C++, Go, Java, Kotlin (others fall back to text-scan).
 - `vex usages "SymbolName"` — same lookup without the binder; text-scan baseline.
 
@@ -102,9 +102,9 @@ Full walkthrough: `docs/COOKBOOK.md` → Recipe 6.
 
 ## Rules of Thumb
 
-- **`vex check <Symbol>` instead of `Grep <Symbol>`** when you know the exact name. Reports hit/miss only and bypasses the ranker; `vex show` gets the location and body. `vex search` may surface neighbors (callers, imports) if the symbol isn't defined locally — fine for fuzzy exploration, wrong for "does it exist".
-- **`vex show` instead of `Read`** when you need a specific function or class.
-- **`vex grep` instead of `Grep`** when searching string literals, comments, or config values (text, not symbols).
+- **`vex check <Symbol>`** when you know the exact name. Reports hit/miss only and bypasses the ranker; `vex show` gets the location and body. `vex search` may surface neighbors (callers, imports) if the symbol isn't defined locally — fine for fuzzy exploration, wrong for "does it exist".
+- **`vex show`** when you need a specific function or class.
+- **`vex grep`** when searching string literals, comments, or config values (text, not symbols).
 - **`vex usages --strict` for refactor work** — text-scan refs lie about scope; `--strict` reads the persistent reference-edges section built from the scope binder.
 - **`vex search "keyword phrase"`** is for FUZZY / multi-word / "find me something about X" — not for exact identifier lookup. v1.15.0+ prints a stderr drift hint when an identifier-shaped query returns 0 FST hits, suggesting `check`/`show`/`usages --strict`.
 - **Re-index after a format-version bump**: `vex update` is incremental but won't recover from a bump; run `vex index` after upgrading the binary.

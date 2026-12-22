@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "vex": {
+      "command": "/path/to/vex-mcp",
+      "args": [],
+      "env": {
+        "VEX_BIN": "/path/to/vex"
+      }
+    }
+  }
+}

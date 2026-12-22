@@ -2,16 +2,18 @@
 
 End-to-end recipes for chaining vex's MCP tools to solve common code-navigation tasks. Each recipe shows the **tool sequence** an agent should run, **why this ordering**, and **how to phrase the request** so an agent picks the right chain without prompting nudges.
 
+Start with the [Codex, Gemini CLI and Claude Code setup guide](../integrations/README.md). These examples use bare tool names, not a particular client's prefix. When the server's working directory differs from the checkout, pass the absolute `project_root` on each call.
+
 All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) and the canonical v1.7+ vocabulary (`symbol` / `query` / `path` / `pattern` / `filter_path` / `include` / `exclude`); the CLI equivalents (`vex usages ... --strict`, `vex bundle ...`) are 1:1 with the same args. See [`docs/MCP-SCHEMA.md`](MCP-SCHEMA.md) for the canonical schema.
 
 ## Tool-selection cheat sheet
 
 | You want to…                                 | Reach for                                          | Not                                |
 | -------------------------------------------- | -------------------------------------------------- | ---------------------------------- |
-| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` or `check(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, `Read` |
+| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` or `check(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
 | Fuzzy / partial / signature snippet          | `search(query="X")`                                | `find_symbol` (exact only)         |
-| Search by meaning / description              | `find_similar(query="…description…")`              | `search` (lexical only)            |
-| Get the body of a known symbol               | `show(symbols=["X"])`                              | `Read` on the whole file           |
+| Search by meaning / description              | `find_similar(query="…description…")`              | `search` without `semantic=true`            |
+| Get the body of a known symbol               | `show(symbols=["X"])`                              | Reading the whole file           |
 | Find every reference to a symbol             | `usages(symbol="X", strict=true)`                  | `grep` (false hits in strings)     |
 | Find regex hits in source text               | `grep(pattern="…regex…")`                          | `usages` (symbol-only)             |
 | Find AST patterns                            | `pattern(pattern="…", lang="…")`                   | `grep` (no scope, no metavars)     |
@@ -154,7 +156,9 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Goal**: agent needs to navigate two repos at once (e.g., the API crate and the client SDK).
 
-**Approach**: run **two `vex-mcp` server entries** in the same agent config, one per repo. The MCP-side tool names collide unless you alias them, so the standard is one entry with `name: "vex-api"` and one with `name: "vex-client"`, each scoped via `VEX_ROOT`:
+**One global server**: call `search(query="handle_request", project_root="/repos/api")` and `search(query="send_request", project_root="/repos/client")`. This works with Codex, Gemini CLI and Claude Code without changing their configs.
+
+**Two named servers**: if you prefer distinct tool names, give each server a fixed `VEX_ROOT`. For example, in Gemini CLI's `settings.json`:
 
 ```jsonc
 {

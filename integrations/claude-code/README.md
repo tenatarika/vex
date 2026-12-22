@@ -4,7 +4,15 @@ Register `vex-mcp` with Claude Code through its own CLI — it stores
 user-scope servers in `~/.claude.json` next to unrelated Claude Code
 state, so don't hand-edit that file.
 
-## Recommended: user scope (every project)
+## User scope (every project)
+
+To follow the current project, leave `VEX_ROOT` unset:
+
+```bash
+claude mcp add --scope user --transport stdio vex -- vex-mcp
+```
+
+To default to a **fixed repository** from every project, run this from that repository:
 
 ```bash
 vex mcp install --agent claude-code

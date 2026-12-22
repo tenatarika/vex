@@ -12,7 +12,7 @@ Fast hybrid structural + semantic code search. **V**ector + ind**ex**.
 [Why Vex?](#why-vex) · [How It Compares](#how-it-compares) · [Installation](#installation) · [Quick Start](#quick-start) · [Commands](#commands) · [Configuration](#configuration) · [How Search Works](#how-search-works) · [Benchmarks](#benchmarks) · [Supported Languages](#supported-languages) · [Integration](#integration) · [Testing](#testing) · [Architecture](#architecture)
 
 ```
-$ vex check "TelemetryProcessor"           # 4ms — does it exist? where? (exact name)
+$ vex check "TelemetryProcessor"           # 4ms — does it exist? (exact name)
 $ vex show "TelemetryProcessor"            # extract the class body (not the whole file)
 $ vex usages "Config" --strict             # who references this symbol? (binder-resolved, no noise)
 $ vex callers "process_event"              # who calls this function? (~4ms; covers module-scope + Python/Java decorators)
@@ -282,7 +282,7 @@ vex completions zsh > ~/.zfunc/_vex
 | `vex status [--path .] [--coverage]` | Show index stats: symbol count, size, embeddings, call graph, BM25, GPU support. `--coverage` adds a file-coverage diagnostic: indexed files per language, files discovered but not indexed (with reason), and manifest entries missing on disk. |
 | **`vex gpu [device] [--enable]`** | Diagnose GPU acceleration: prints the execution provider compiled into this binary and **actively probes** whether it engages on this machine (a silent CPU fallback shows as `FAILED` with setup remediation). `vex gpu cuda` probes one EP; `--enable` persists the working device to `VEX_DEVICE` (user env via `setx` on Windows; prints the `export` line to add on macOS/Linux) when a GPU engages. See [GPU Acceleration](#gpu-acceleration). |
 | `vex completions <shell>` | Generate shell completions (bash, zsh, fish). |
-| `vex init [--agents-md] [--agents-md-only]` | Create a default `.vex.toml` in the current directory. `--agents-md` also writes AGENTS.md for agent tools. `--agents-md-only` writes only AGENTS.md (skip `.vex.toml`). |
+| `vex init [--agents-md [--agents-md-only]]` | Create a default `.vex.toml` in the current directory. `--agents-md` also writes AGENTS.md for agent tools. `--agents-md-only` writes only AGENTS.md (skip `.vex.toml`). |
 | **`vex mcp <install\|uninstall\|list> --agent <id\|all> [--dry-run] [--force]`** | Manage `vex-mcp` server entry in coding agent configs. `install` registers idempotently; `uninstall` removes; `list` shows current entries. `--agent all` fans out across all supported agents. `--dry-run` previews without writing. `--force` overwrites existing entries. |
 | **`vex capabilities`** | Print the machine-readable capability matrix (since v1.9): `protocol_version`, `signals`, `why`, `scope_filters`, `metadata_filters`, `empty_reason`, `bundle_modes`, `auto_update`, `async_update`, `history_diff`, `structured_result_kind`, `result_completeness`, `symbol_clusters`. MCP / agent clients probe this once at startup instead of re-reading help text. |
 | **`vex eval [--bench PATH] [--min-ndcg F] [--json]`** | Run the ranking-evaluation harness against a hand-curated golden query set (since v1.9); reports nDCG@10 / recall@10 / MRR per query and aggregated. CI regression guard — fails when mean nDCG drops below `--min-ndcg`. Default golden set: `benches/ranking_golden/queries.toml`. |
@@ -837,69 +837,49 @@ See [`docs/MCP-SCHEMA.md`](docs/MCP-SCHEMA.md) for the `--why` /
 
 ## Integration
 
-### Claude Code (CLI Integration)
+Use vex from **Codex**, **Gemini CLI**, **Claude Code**, or any agent with shell access or an MCP client. The CLI and MCP server use the same local index. [Project instructions](#agent-instructions) tell the agent when to use vex; they don't register a server.
 
-The recommended way to integrate vex with Claude Code is via `CLAUDE.md` rules (see below). Vex runs as a CLI tool — Claude Code calls it directly via Bash, no MCP server needed.
+<a id="claude-code-cli-integration"></a>
 
-**Setup:**
+### CLI integration
 
-```bash
-# Install vex
-brew tap tenatarika/tap && brew install vex
-
-# In your project
-cd /path/to/project
-vex init              # create .vex.toml
-vex index             # build index (add --semantic for meaning-based search;
-                      # add --history for `vex history <Symbol>` archaeology queries — v1.15.0/v1.16.0)
-```
-
-Then add `.vex.toml` config for auto-update so Claude always searches a fresh index:
-
-```toml
-# .vex.toml
-auto_update = true
-# format = "compact"   # already the default since v1.10.1 — set "text" if you'd rather see verbose output
-```
-
-**Multi-repo (v1.22.0):** if Claude Code is working across several repos at once, drop a `.vex-workspace.toml` at the common parent and tell Claude to add `--workspace` to its vex calls — e.g. `vex usages Config --strict --workspace` to trace a symbol's references across every repo, or `vex check Foo --workspace` to see which repos define it. Results come back grouped by repo. See [Multi-repo workspaces](#multi-repo-workspaces---workspace--v1220).
-
-### Claude Code (MCP Server)
-
-Alternatively, vex includes an MCP server (`vex-mcp`) that exposes all commands as MCP tools. **Note:** Homebrew installs only `vex` (not `vex-mcp`). Since **v1.11.2** a prebuilt `vex-mcp` binary ships in every release alongside `vex` for the three triples the build matrix covers: `aarch64-apple-darwin` (macOS Apple Silicon), `x86_64-unknown-linux-gnu` (Linux), and `x86_64-pc-windows-msvc` (Windows). Intel-Mac and other triples still require the source build below.
-
-**Easiest setup (v1.15.0+):**
+[Install `vex`](#installation), then run these commands from the repository root:
 
 ```bash
-vex mcp install --agent claude-code
+vex init              # optional; skip if .vex.toml exists
+vex index             # add --semantic for meaning-based search
+vex status            # check symbol count and embeddings
 ```
 
-This runs `claude mcp add --scope user --transport stdio vex --env VEX_ROOT=<root> -- <vex-mcp>` for you (v1.27.1+). If the `claude` CLI is not on `PATH`, it prints that command instead and writes nothing. Releases before v1.27.1 wrote `~/.claude/claude_desktop_config.json`, which Claude Code does not read; re-run the command after upgrading.
+Set `auto_update = true` in `.vex.toml` to refresh stale indexes automatically, or run `vex update` after edits. For [multiple repositories](#multi-repo-workspaces---workspace--v1220), define a `.vex-workspace.toml` at their common parent and use e.g. `vex usages Config --strict --workspace`.
 
-**Manual setup:**
+<a id="claude-code-mcp-server"></a>
+
+### MCP server
+
+Install **both** `vex` and `vex-mcp` on the client's `PATH` (see [Installation](#installation)). Homebrew installs only the CLI. To install from this checkout instead:
 
 ```bash
-# 1. Download the prebuilt for your platform from
-#    https://github.com/tenatarika/vex/releases/latest
-#    e.g. vex-mcp-aarch64-apple-darwin.tar.gz / vex-mcp-x86_64-pc-windows-msvc.tar.gz
-# 2. Extract and put the binary on PATH (or remember the full path).
-
-# Source build (if you prefer or are on an unsupported triple)
-cargo build --release -p vex-search-mcp
-
-# Register with Claude Code (user scope; Claude Code keeps it in ~/.claude.json)
-claude mcp add --scope user --transport stdio vex \
-  --env VEX_ROOT=/path/to/your/project --env VEX_DEVICE=auto \
-  -- /path/to/vex-mcp
-
-# Or project scope: commit a .mcp.json at the project root
-# (see integrations/claude-code/mcp.json)
+cargo install --locked --path .          # append --features gpu-cuda for NVIDIA
+cargo install --locked --path crates/vex-mcp
 ```
+
+For one **user-wide** server that works across projects, run the line for your client:
+
+```bash
+codex mcp add vex -- vex-mcp
+gemini mcp add --scope user vex vex-mcp
+claude mcp add --scope user --transport stdio vex -- vex-mcp
+```
+
+Restart the client and check `codex mcp get vex`, `gemini mcp list`, or `claude mcp get vex`. Ask the agent to call `capabilities`, then `status` with the absolute `project_root` of your repository. For a first semantic index, call `index` with `{"project_root":"/absolute/path/to/repo","semantic":true}`. Both `index` and `update` require `project_root`.
+
+For other calls, `project_root` overrides `VEX_ROOT`, which defaults to the server's working directory. Leave `VEX_ROOT` unset for general use. To default to one checkout instead, run `vex mcp install --agent codex-cli` or `vex mcp install --agent claude-code` there. Gemini CLI uses its own command above, not `vex mcp install`. See the [client configs](integrations/README.md) for absolute executable paths and troubleshooting.
 
 `VEX_DEVICE` (v1.16.0) picks the GPU execution provider when the binary was built with `gpu-cuda` / `gpu-directml` / `gpu-coreml` — relevant when an MCP-driven `index` / `update` call rebuilds semantic embeddings on a large repo (51× CUDA / 29× DirectML over CPU on MiniLM-L6). `auto` is safe on CPU-only builds (degrades silently). Run `vex gpu` once to confirm the EP actually engages.
 
 **MCP Tools (28):**
-- `search` — 3-way hybrid (structural + BM25 + semantic); accepts `filter` / `include` / `exclude` / `kind` / `context_path` / `no_bm25` / `--why` / metadata filters / diff-scope (`since` / `since_branched` / `changed_only`)
+- `search` — 3-way hybrid (structural + BM25 + semantic); accepts `filter_path` / `include` / `exclude` / `kind` / `context_path` / `no_bm25` / `why` / metadata filters / diff-scope (`since` / `since_branched` / `changed_only`)
 - `find_symbol` — exact name lookup
 - `find_similar` — semantic search by free-form description
 - `similar` — nearest neighbors of an existing symbol (`explain` adds Jaccard + diff); diff-scope
@@ -909,7 +889,7 @@ claude mcp add --scope user --transport stdio vex \
 - `usages` — find all references to a symbol; `filter_path` / `strict` / `why`
 - `impact` — delete-safety blast radius (verdict + per-channel evidence); `depth` / `exclude_docs`
 - `grep` — regex content search
-- `pattern` — AST pattern matching with metavar back-references; diff-scope; `--why`
+- `pattern` — AST pattern matching with metavar back-references; diff-scope; `why`
 - `implementations` — find types extending a base class/trait/interface (incl. generics); diff-scope
 - `subtypes` — transitive-down closure over extends/implements edges (direct children, grandchildren, …), depth-labelled; index-only (no live-walk fallback); `depth` / diff-scope
 - `modules` — de-facto modules: clusters of symbols that call/reference each other (v9 index, computed on full `vex index`); list clusters (label, size, cohesion, hubs) or pass `symbol` for its cluster; `limit` / `min_size` / `members` / `sort` / scope / `workspace`; empty result + `empty_reason` on older indexes or `--no-clusters`
@@ -924,21 +904,17 @@ claude mcp add --scope user --transport stdio vex \
 - `capabilities` — machine-readable capability matrix (`protocol_version`, `signals`, `bundle_modes`, `history_diff` *(v1.16.0)*, `symbol_clusters`, etc.)
 - `index` / `update` — build/rebuild index; **v1.16.0** adds `gpu: bool` / `device: cpu|auto|cuda|directml|coreml` args (GPU-enabled builds only) so an agent can opt into GPU semantic embedding per-call without touching env or config
 - `status` — index statistics (now includes `gpu_support` / `default_device` *(v1.16.0)*)
-- `history` — historical versions of a symbol across commits *(MCP tool since v1.20.0, D5)*; `depth` / `limit` / `since` / `until` / `author` / `kind` / `diff` / `exact_presence`
+- `history` — historical versions of a symbol across commits; `depth` / `limit` / `since` / `until` / `author` / `branch` / `kind` / `diff` / `exact_presence` / `no_index`
 
 > **Note:** `vex history` and `vex tests-for` were promoted to first-class MCP tools in v1.20.0 (D5); earlier docs that called `history` "CLI-only" are stale. Both emit the same `--format json` envelope as every other vex command.
 
-> **Multi-repo (v1.22.0):** eleven tools — `search`, `grep`, `check`, `usages`, `impact`, `callers`, `callees`, `reachable`, `modules`, `index`, `update` — take a `workspace: boolean` arg that fans the call across every `.vex-workspace.toml` member, returning the grouped `{workspace, repos:[...]}` payload under `structuredContent.results`. Point `project_root` at or above the `.vex-workspace.toml`. `find_symbol` is excluded (use `check`/`search`); `why` is ignored in workspace mode. See `docs/MULTIREPO-PHASE8-mcp.md`.
+> **Multi-repo (v1.22.0):** eleven tools — `search`, `grep`, `check`, `usages`, `impact`, `callers`, `callees`, `reachable`, `modules`, `index`, `update` — take a `workspace: boolean` arg that fans the call across every `.vex-workspace.toml` member, returning the grouped `{workspace, repos:[...]}` payload under `structuredContent.results`. Point `project_root` at the directory containing `.vex-workspace.toml` or one of its descendants. `find_symbol` is excluded (use `check`/`search`); `why` is ignored in workspace mode. See [Multi-repo workspaces](#multi-repo-workspaces---workspace--v1220).
 
-**MCP ↔ CLI parity (v1.10):** the schemas now mirror the CLI surface for every path-aware tool. Glob filters (`include` / `exclude`), substring `filter`, `kind` boost, `context_path` proximity hint, `no_bm25`, Phase 13.3 truncation, diff-scope, and `no_stale_check` are exposed everywhere the CLI accepts them — agents no longer need to drop to bash for "Rust files under `crates/api/` since `main`"-style scoping.
+Use `tools/list` to check each tool's schema. MCP uses JSON keys, not shell flags: for example, `search(query="Config", include=["crates/api/**"], since="main", why=true)`. Some options are CLI-only, such as `vex index --history`.
 
-The schemas follow a canonical vocabulary (`query` / `symbol` / `symbols` / `path` / `pattern` / `filter` / `include` / `exclude`); pre-v1.7 aliases (`name`, `file`, `names`, etc.) still work and emit `_meta.deprecated_args: [...]` in the JSON-RPC response. Malformed JSON-RPC input now returns the spec-compliant `-32700 Parse error` response (v1.9.2 fix) with a 512-codepoint echo of the offending line in the `data` field; broken-pipe / EOF on stdin cleanly shuts down the server instead of dropping in-flight tool calls. See [`docs/MCP-SCHEMA.md`](docs/MCP-SCHEMA.md).
-
-For other MCP-compatible clients (Cursor, Codex CLI, Windsurf, Cline, Continue.dev, Zed), see [Other MCP Clients](#other-mcp-clients) below — same `vex-mcp` binary, different config files.
+The schemas follow a canonical vocabulary (`query` / `symbol` / `symbols` / `path` / `pattern` / `filter_path` / `include` / `exclude`); pre-v1.7 aliases (`name`, `file`, `names`, etc.) still work and emit `_meta.deprecated_args: [...]` in the JSON-RPC response. Malformed JSON-RPC input now returns the spec-compliant `-32700 Parse error` response (v1.9.2 fix) with a 512-codepoint echo of the offending line in the `data` field; broken-pipe / EOF on stdin cleanly shuts down the server instead of dropping in-flight tool calls. See [`docs/MCP-SCHEMA.md`](docs/MCP-SCHEMA.md).
 
 ### Other MCP Clients
-
-The same `vex-mcp` binary works with any MCP-compatible client. The binary install is identical to the Claude Code section above; only the per-client config file location and format differ.
 
 **One-line setup (v1.15.0+)**:
 
@@ -948,7 +924,7 @@ vex mcp install --agent all          # fan out across every supported agent
 vex mcp install --agent cursor --dry-run   # preview the post-merge config without writing
 ```
 
-For file-based agents, `vex mcp install` reads your existing agent config, merges a single `vex` server entry without disturbing siblings, and writes back atomically. For Claude Code it runs `claude mcp add` instead of editing a file. Idempotent — re-running on a matching entry is a no-op skip (`--force` overrides). `vex mcp uninstall --agent <X>` removes the entry; `vex mcp list` enumerates current entries per agent. The config files documented below for the other agents are exactly what `vex mcp install` writes — keep [`integrations/`](integrations/) handy for manual edits, agents the auto-installer doesn't know yet, or anything more exotic than the default shape.
+The installer sets `VEX_ROOT` to the current directory unless you supply `--project-root`. For supported file-based clients it merges a `vex` entry; for Claude Code it invokes `claude mcp add`. `vex mcp list` and `vex mcp uninstall --agent <id>` cover the built-in clients only, not Gemini CLI.
 
 Copy-pasteable snippets for the most common ones live under [`integrations/`](integrations/):
 
@@ -957,6 +933,7 @@ Copy-pasteable snippets for the most common ones live under [`integrations/`](in
 | Claude Code        | [`integrations/claude-code/`](integrations/claude-code/README.md) (`mcp.json` for project scope) | registered via `claude mcp add` (user scope) *or* `<project>/.mcp.json` |
 | Cursor             | [`integrations/cursor/mcp.json`](integrations/cursor/mcp.json)                     | `~/.cursor/mcp.json` *or* `<project>/.cursor/mcp.json`               |
 | Codex CLI (OpenAI) | [`integrations/codex-cli/config.toml`](integrations/codex-cli/config.toml)         | `~/.codex/config.toml` *or* `<project>/.codex/config.toml`           |
+| Gemini CLI (Google) | [`integrations/gemini-cli/settings.json`](integrations/gemini-cli/settings.json) | `~/.gemini/settings.json` or `<project>/.gemini/settings.json` |
 | Windsurf (Codeium) | [`integrations/windsurf/mcp_config.json`](integrations/windsurf/mcp_config.json)   | `~/.codeium/windsurf/mcp_config.json`                                |
 | Cline (CLI)        | [`integrations/cline/mcp.json`](integrations/cline/mcp.json)                       | `~/.cline/mcp.json` (VS Code extension: configure via panel UI)      |
 | Continue.dev       | [`integrations/continue/vex.yaml`](integrations/continue/vex.yaml)                 | `./.continue/mcpServers/vex.yaml` (project-scoped)                   |
@@ -976,7 +953,7 @@ Once vex-mcp is wired into your agent, the next question is *what to ask the age
 
 **Documentation & Integration:**
 - Full vex documentation and API reference: https://context7.com/tenatarika/vex (on [Context7](https://context7.com))
-- Agent skill reference: `.claude/skills/vex/SKILL.md` (included in the project)
+- [CLI reference](.claude/skills/vex/SKILL.md) — readable by any agent; packaged as a Claude Code skill.
 
 ### Shell Integration
 
@@ -994,23 +971,28 @@ alias vxs="vex index --path . --semantic"
 alias vxw="vex watch"
 ```
 
-### CLAUDE.md Integration
+<a id="claudemd-integration"></a>
 
-Add this to your project's `CLAUDE.md` to make Claude Code use vex instead of grep:
+### Agent instructions
+
+For a new project, `vex init --agents-md` creates both `.vex.toml` and `AGENTS.md`. If the config already exists, use `vex init --agents-md --agents-md-only`. Existing instructions are never overwritten: merge the guidance below into them instead.
+
+- **Codex** reads [`AGENTS.md`](https://developers.openai.com/codex/guides/agents-md/) directly.
+- **Gemini CLI** reads [`GEMINI.md`](https://geminicli.com/docs/cli/gemini-md/).
+- **Claude Code** reads [`CLAUDE.md`](https://code.claude.com/docs/en/memory).
+
+To maintain one copy across all three, put the guidance in `AGENTS.md` and add `@./AGENTS.md` on its own line in `GEMINI.md` and `CLAUDE.md`. For a shorter starting point, use just the first paragraph of this example.
 
 ```markdown
 ## Code Search
 
-Before first use in a project, run `vex init` to generate `.vex.toml`, then `vex index` to build the index.
-Set `auto_update = true` in `.vex.toml` so the index stays fresh automatically.
-
-Use vex for code search instead of grep or manual file reading:
+Use vex for code navigation. Check the index with `vex status`. If the vex MCP server is available, use `check(symbols=["Foo"])` for existence, `show(symbols=["Foo"])` for definitions, `usages(symbol="Foo", strict=true)` for references and `search(query="retry")` for exploration. Pass the absolute repository path as `project_root`. Otherwise use the CLI from the repository root:
 
 - `vex check "SymbolName"` — exact-name lookup: does it exist? (~4ms)
 - `vex search "SymbolName"` — fuzzy symbol search: find definitions by name or meaning
 - `vex search "description" --semantic` — search by meaning (requires --semantic index)
 - `vex search "rare_term"` — BM25 channel finds rare terms in symbol bodies (auto-on when index has BM25 data)
-- `vex show "SymbolName"` — extract symbol body (use INSTEAD of Read for specific symbols)
+- `vex show "SymbolName"` — extract a symbol body without reading the whole file
 - `vex show "A" "B" "C"` — extract multiple symbols at once
 - `vex usages "SymbolName"` — find all references
 - `vex usages "SymbolName" --strict` — refactor-grade refs (binder-resolved, high precision)
@@ -1039,9 +1021,7 @@ Use vex for code search instead of grep or manual file reading:
 Many search-shaped commands support `--filter-path "path/"` (alias `--filter`) to narrow results to a directory (e.g. `search`, `show`, `usages`, `grep`, `similar`, `duplicates`). Most search-shaped commands also accept `--since <rev>` / `--since-branched` / `--changed-only` for diff-scoping.
 
 ### Rules
-- **Always prefer `vex show` over `Read`** when you need a specific function or class
-- **Always prefer `vex search` over `Grep`** when looking for symbol definitions
-- **Use `vex grep` instead of `Grep`** for searching inside string literals, comments, or config values
+- Use `vex grep` for text in string literals, comments, or config values. Ranked search results do not prove a symbol exists.
 - **Use `--format compact`** for token-efficient output in automated workflows
 - **Use `--kind fn`** to boost results matching a specific symbol kind (fn, struct, trait, class, etc.)
 - **Use `--context-path`** with the path of the file you are currently editing to boost nearby results
