@@ -10,7 +10,7 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 
 | You want to…                                 | Reach for                                          | Not                                |
 | -------------------------------------------- | -------------------------------------------------- | ---------------------------------- |
-| Locate a specific named symbol (exact name)  | `check(symbols=["X"])` then `show(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
+| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` for locations; `check(symbols=["X"])` for existence | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
 | Fuzzy / partial / signature snippet          | `search(query="X")`                                | `check` (exact only)         |
 | Search by meaning / description              | `find_similar(query="…description…")`              | `search` without `semantic=true`            |
 | Get the body of a known symbol               | `show(symbols=["X"])`                              | Reading the whole file           |
@@ -39,12 +39,12 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 - BM25: ranks up files where the name appears as a token — the callers + import statements.
 - Semantic: drifts to caller-shaped contexts whose embeddings are close to the query.
 
-This is by design — `vex search` is the **ranked-relevance** surface, not the **exact-lookup** surface. The output is correct given the inputs; the gap is in tool choice.
+By default `vex search` ranks related code. Use `vex search --exact compile_query` or MCP `find_symbol(symbol="compile_query")` for complete-name matches only.
 
 **Fix (in order of precision)**:
 1. **`vex check <name>`** — fastest existence probe (bloom prefilter, ~10 µs); answers "is this defined here?" yes/no.
 2. **`vex show <name>`** — extract definition body; returns nothing if undefined.
-3. **`vex usages <name> --strict`** — every reference site, scope-bound. Returns callers + imports when the name is external.
+3. **`vex usages <name> --strict`** — scope-bound references. For external names, also check plain `usages` and `grep`.
 4. **`vex outline <file>`** — list every symbol defined in one file when you suspect the symbol's location.
 5. **`vex search <query>`** — only when you want ranked relevance, not exact lookup.
 
@@ -54,7 +54,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 - "Find symbols similar to a known X" → `similar` (post-`show` on a known seed)
 - "Find code relevant to topic Y" → `search`
 
-`vex search` also emits a stderr hint (v1.15.0+) when the query is identifier-shaped AND structural FST returned zero — it explicitly suggests the precise-lookup tools above. The hint is non-fatal and doesn't appear in the JSON envelope.
+`vex search` also emits a stderr hint (v1.15.0+) when the query is identifier-shaped AND structural FST returned zero — it explicitly suggests the precise-lookup tools above. The hint also appears in JSON metadata. Exact mode skips it.
 
 ## Recipe 1 — Code archaeology
 
@@ -94,18 +94,18 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 **Tool sequence**:
 
 1. `show(symbols=["OldName"])` — confirm the definition is the one you intend to change.
-2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (other languages fall back to text-scan and the response signals that).
+2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (for other languages, omit `strict`).
 3. For each unique caller file in the result set, optionally `show(symbols=["<caller_symbol>"], head=20)` — head-only views are usually enough to plan the rename.
 4. Apply the rename in your editor.
-5. `usages(symbol="OldName", strict=true)` again — must return empty. If anything remains, either the binder couldn't resolve it (look at the response `signals`) or you missed a manual edit.
+5. `usages(symbol="OldName")` and `grep` — check for stale references, including ones no longer bound after the rename.
 6. `usages(symbol="NewName", strict=true)` — should return the migrated set. Quick sanity check.
 
-**If strict references are unavailable:** a fresh index with no resolved reference edges can still report an error. This is not a successful empty result. Cross-check with plain `usages`, `grep` and `callers` rather than repeatedly rebuilding.
+**Empty vs unavailable:** on a v9 index, a binder-supported definition can have zero resolved references even when the entire index has no edges. An empty result is not proof of non-use. If binder coverage is unavailable, cross-check with plain `usages`, `grep` and `callers`.
 
 **Why this chain**:
 - Step 2 with `strict=true` is the difference between "I think I got them all" and "the binder says I got them all." On a 50k-LOC Rust crate, `--strict` typically drops 30-60% of text-scan false hits.
 - Step 5 is the verification gate. Skipping it is how stale references survive a rename.
-- The binder coverage matrix lives in [`README.md` → Type-aware refs (#type-aware-refs---strict)](../README.md#type-aware-refs---strict). For wildcard-form imports (Python `from x import *`, Rust `use foo::*`, C++ `using namespace`) `strict=true` falls back to text-scan; expect the response `signals` to flag this.
+- The binder coverage matrix lives in [`README.md` → Type-aware refs (#type-aware-refs---strict)](../README.md#type-aware-refs---strict). For wildcard-form imports (Python `from x import *`, Rust `use foo::*`, C++ `using namespace`) the binder can miss references; cross-check without `strict`.
 
 **Variants**:
 - For function signature changes (not just renames), follow up `callers("OldName")` and `show` each caller to inspect call sites for arity / type compatibility before applying the change.

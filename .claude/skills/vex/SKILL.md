@@ -13,9 +13,10 @@ Use these commands from the repository root in any shell-capable agent. For Code
 
 ### Exact symbol lookup (you know the name)
 
-- `vex check "SymbolName"` — **does it exist?** Reports hit/miss only, no locations; bypasses the ranker. Always reach here FIRST when you have a literal name to find. `vex check "A" "B" "C"` for batch. Returns only yes/no per symbol (path:line lookup requires `vex show`).
+- `vex check "SymbolName"` — **does it exist?** Reports hit/miss only, no locations; bypasses the ranker. Always reach here FIRST when you have a literal name to find. `vex check "A" "B" "C"` for batch. Returns only yes/no per symbol.
+- `vex search "SymbolName" --exact` — list locations by complete name (case-insensitive), without fuzzy, BM25 or semantic fallback. MCP: `find_symbol(symbol="SymbolName")`.
 - `vex show "SymbolName"` — extract the symbol body without reading the whole file. `vex show "A" "B" "C"` for multiple in one call.
-- `vex usages "SymbolName" --strict` — **type-aware refs from the scope binder**; drops string-literal / comment / wrong-scope noise. Cross-file imports resolved for Rust, TypeScript, Python, C#, C++, Go, Java, Kotlin (others fall back to text-scan).
+- `vex usages "SymbolName" --strict` — **type-aware refs from the scope binder**; drops string-literal / comment / wrong-scope noise. Cross-file imports resolved for Rust, TypeScript, Python, C#, C++, Go, Java, Kotlin (omit `--strict` for other languages).
 - `vex usages "SymbolName"` — same lookup without the binder; text-scan baseline.
 
 ### Fuzzy / keyword exploration (you don't know the exact name)
@@ -130,10 +131,10 @@ vex update            # incremental update — only changed files
 | Java       | `import a.b.C;`, `import static a.b.C.m;`                               |
 | Kotlin     | `import a.b.C`, `import a.b.C as D`                                     |
 
-Wildcard forms fall back to text-scan refs: C++ `#include`, C++ `using namespace`, Python `from x import *`, Rust `use foo::*`, Java `import a.b.*;`, Kotlin `import a.b.*`, Go dot / blank imports.
+Cross-check unsupported imports with plain `usages` or `grep`: C++ `#include <...>`, C++ `using namespace`, Python `from x import *`, Rust `use foo::*`, Java `import a.b.*;`, Kotlin `import a.b.*`, Go dot / blank imports.
 
 ## Common Pitfalls
 
-- **Meaningful-identifier filter**: pure-lowercase identifiers without `_` (e.g. `compute`, `calc`, `total`) are rejected by the indexer, so `usages --strict` on those bails to text-scan. Use snake_case / mixed-case symbols when designing test fixtures.
+- **Meaningful-identifier filter**: pure-lowercase identifiers without `_` (e.g. `compute`, `calc`, `total`) can be filtered out of both reference indexes, so check `grep` too. Use snake_case / mixed-case symbols when designing test fixtures.
 - **Cache directory**: keyed by `xxh3` of the canonical project path — mismatched paths land in different cache dirs, so don't `cd` through symlinks if you expect to hit warm cache.
 - **Bench / format bump recovery**: `vex update` is incremental and **will not** rebuild a format-incompatible index. After a `vex` binary upgrade that bumps the format version, run `vex index` once to recreate.

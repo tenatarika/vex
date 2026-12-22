@@ -27,6 +27,7 @@ Use [vex](https://github.com/tenatarika/vex) from the project root for symbol lo
 | Task                                | Reach for                          |
 |-------------------------------------|------------------------------------|
 | Check whether a symbol exists       | `vex check <Symbol>`               |
+| Locate exact definitions by name    | `vex search --exact <Symbol>`      |
 | Extract a specific function/class   | `vex show <Symbol>`                |
 | Find all references                 | `vex usages <Symbol> --strict`     |
 | Who calls / who do I call           | `vex callers <Name>` / `vex callees <Name>` |
@@ -38,7 +39,7 @@ Use [vex](https://github.com/tenatarika/vex) from the project root for symbol lo
 
 `vex check` reports existence, not locations. Use `vex show` for the definition. Ranked `vex search` can return callers or imports even when no definition matches. For meaning-based search, build with `vex index --semantic` and query with `vex search "<phrase>" --semantic`.
 
-For refactors, `vex usages --strict` filters out unrelated text using scope information. Check for text-scan fallback on unsupported languages or imports.
+For refactors, `vex usages --strict` filters out unrelated text using scope information. An empty result means no resolved references. Cross-check with plain `vex usages` for unsupported languages, dynamic calls or unresolved imports.
 
 ## Re-indexing
 
@@ -48,7 +49,7 @@ For refactors, `vex usages --strict` filters out unrelated text using scope info
 
 ## MCP-capable agents
 
-If the `vex` server is available, use its tools directly: `check(symbols=["Foo"])`, `show(symbols=["Foo"])`, `usages(symbol="Foo", strict=true)`, or `search(query="retry")`. Pass the absolute repository path as `project_root` when the working directory is uncertain; `index` and `update` require it.
+If the `vex` server is available, use its tools directly: `check(symbols=["Foo"])`, `find_symbol(symbol="Foo")`, `show(symbols=["Foo"])`, `usages(symbol="Foo", strict=true)`, or `search(query="retry")`. Pass the absolute repository path as `project_root` when the working directory is uncertain; `index` and `update` require it.
 
 See [MCP setup for Codex, Gemini CLI, Claude Code and other clients](https://github.com/tenatarika/vex/tree/main/integrations). The CLI works without MCP.
 

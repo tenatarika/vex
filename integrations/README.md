@@ -22,19 +22,25 @@ Restart the client. Ask it to call `capabilities` (no index needed), then `statu
 
 ### Built-in installer (fixed default root)
 
-Prefer the client commands above for existing configurations. In vex 1.28.0,
-the Codex installer targets `~/.codex/config.toml` even with a custom
-`CODEX_HOME`. A differing entry named `vex` can be replaced without
-`--force`. File-based `--dry-run` previews can print the entire config,
-including unrelated servers' environment values. Don't share that output.
+The installer skips an existing server name, even if its settings differ.
+`--force` **replaces** that entry, including custom options. Use
+`--dry-run --force` to preview just the replacement without printing
+existing settings or writing anything.
 
 ```bash
-vex mcp install --agent codex-cli  # new entry, defaulting to this project
+vex mcp install --agent codex-cli
+vex mcp install --agent gemini-cli --dry-run
+vex mcp install --agent gemini-cli
+vex mcp list --agent gemini-cli
 vex mcp uninstall --agent codex-cli
-vex mcp list
 ```
 
-Gemini CLI is not a built-in target, including with `--agent all`. Use its command above or the JSON snippet below. For Claude Code, the installer needs `claude` on `PATH`; otherwise it only prints the command.
+Codex uses `$CODEX_HOME/config.toml` when set. Gemini CLI uses
+`$GEMINI_CLI_HOME/.gemini/settings.json` when set. Both are included
+in `--agent all`. These file-based handlers reserialize on write, so TOML
+formatting and comments can change. For Gemini settings with JSON comments,
+use the native command above; vex refuses invalid JSON rather than rewriting it.
+For Claude Code, the installer needs `claude` on `PATH`; otherwise it only prints the command.
 
 ## Clients
 

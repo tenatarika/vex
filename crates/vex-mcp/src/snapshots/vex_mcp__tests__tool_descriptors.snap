@@ -152,7 +152,7 @@ expression: descriptors
     "name": "search"
   },
   {
-    "description": "Search by symbol name, returning up to 10 ranked hits. Results can include prefixes, callers or imports even when there is no definition. Use check for exact existence and show for the definition.",
+    "description": "Find up to 10 definitions by complete symbol name (case-insensitive). No prefix, fuzzy, caller or import fallback. Use search for partial names and show for source bodies.",
     "inputSchema": {
       "properties": {
         "async_update": {
@@ -497,7 +497,7 @@ expression: descriptors
     "name": "show"
   },
   {
-    "description": "Find every reference to a symbol across the codebase. Prefer over grep for refactor-style `find all callers` queries — grep on a common identifier returns string-literal and comment noise; usages with strict=true uses the scope-binder to resolve real cross-file refs (Rust/TypeScript/Python/C#/C++). Without strict, runs the legacy refs FST (~4ms) — v1.20.0 also strips the row at the symbol's own definition line and prose mentions in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` (override with `include_self` / `include_docs`).",
+    "description": "Find every reference to a symbol across the codebase. Prefer over grep for refactor-style `find all callers` queries — grep on a common identifier returns string-literal and comment noise; usages with strict=true uses the scope-binder to resolve cross-file refs (Rust/TypeScript/Python/C#/C++/Go/Java/Kotlin). Without strict, runs the legacy refs FST (~4ms) — v1.20.0 also strips the row at the symbol's own definition line and prose mentions in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` (override with `include_self` / `include_docs`).",
     "inputSchema": {
       "properties": {
         "async_update": {
@@ -577,7 +577,7 @@ expression: descriptors
         },
         "strict": {
           "default": false,
-          "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. Recommended for refactor work; falls back to legacy refs FST on languages without binder support.",
+          "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when binder coverage is unavailable.",
           "type": "boolean"
         },
         "symbol": {

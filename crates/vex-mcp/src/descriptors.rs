@@ -97,7 +97,7 @@ pub(crate) fn tool_descriptors() -> Value {
         },
         {
             "name": "find_symbol",
-            "description": "Search by symbol name, returning up to 10 ranked hits. Results can include prefixes, callers or imports even when there is no definition. Use check for exact existence and show for the definition.",
+            "description": "Find up to 10 definitions by complete symbol name (case-insensitive). No prefix, fuzzy, caller or import fallback. Use search for partial names and show for source bodies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -225,14 +225,14 @@ pub(crate) fn tool_descriptors() -> Value {
         },
         {
             "name": "usages",
-            "description": "Find every reference to a symbol across the codebase. Prefer over grep for refactor-style `find all callers` queries — grep on a common identifier returns string-literal and comment noise; usages with strict=true uses the scope-binder to resolve real cross-file refs (Rust/TypeScript/Python/C#/C++). Without strict, runs the legacy refs FST (~4ms) — v1.20.0 also strips the row at the symbol's own definition line and prose mentions in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` (override with `include_self` / `include_docs`).",
+            "description": "Find every reference to a symbol across the codebase. Prefer over grep for refactor-style `find all callers` queries — grep on a common identifier returns string-literal and comment noise; usages with strict=true uses the scope-binder to resolve cross-file refs (Rust/TypeScript/Python/C#/C++/Go/Java/Kotlin). Without strict, runs the legacy refs FST (~4ms) — v1.20.0 also strips the row at the symbol's own definition line and prose mentions in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` (override with `include_self` / `include_docs`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "symbol": { "type": "string", "description": "Exact symbol name to find references to — canonical key (v1.7+)." },
                     "name": { "type": "string", "description": "DEPRECATED — use `symbol`. Pre-v1.7 alias, still accepted; emits a deprecated_args notice in _meta." },
                     "limit": { "type": "integer", "description": "Max results", "default": 50 },
-                    "strict": { "type": "boolean", "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. Recommended for refactor work; falls back to legacy refs FST on languages without binder support.", "default": false },
+                    "strict": { "type": "boolean", "description": "Use scope-resolved (type-aware) references from the binder — drops string-literal/comment/wrong-scope noise. An empty result means no resolved references, not proof of non-use. Retry without strict for syntactic references when binder coverage is unavailable.", "default": false },
                     "why": { "type": "boolean", "description": "Surface a JSON trace under `_meta.why`: mode (strict/fst_lookup), mode_legacy (back-compat alias for v1.9.x consumers, removed in v1.12), hits before/after path filter, prefix-suggestion count when no exact hits, def_site_dropped / docs_dropped counts (v1.20.0), filter snapshot.", "default": false },
                     "include_self": { "type": "boolean", "description": "(non-strict only) Keep the row at the symbol's own definition line. v1.20.0+ strips it by default — `find all callers` queries don't want the declaration showing up as a usage. No-op when `strict=true` (the scope-binder excludes the def-site by construction).", "default": false },
                     "include_docs": { "type": "boolean", "description": "(non-strict only) Keep matches in `*.md` / `*.markdown` / `*.txt` / `*.rst` / `*.adoc` files. v1.20.0+ strips them by default — README/CHANGELOG mentions of a symbol are prose, not callers. No-op when `strict=true`.", "default": false },

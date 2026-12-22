@@ -257,7 +257,7 @@ vex completions zsh > ~/.zfunc/_vex
 | Command | Description |
 |---------|-------------|
 | `vex index [--path .] [--semantic] [--embedder ID] [--history [--history-depth N]] [--no-clusters] [--no-pattern-index] [--drop-semantic] [--gpu/--device]` | Build full index. `--semantic` generates embeddings + HNSW + BM25. `--embedder` selects embedding model (default `minilm-l6-v2`). `--no-clusters` skips symbol clustering (v9). `--no-pattern-index` skips pattern skeleton section (v6). `--drop-semantic` (with `--no-semantic`) deletes the on-disk semantic artifacts (HNSW + hash index + embedder cache). `--gpu`/`--device` controls GPU acceleration (GPU-enabled builds). **`--history` (v1.15.0)** builds the Phase 14.8 persistent history-symbol section (`<index_dir>/index.git_history`) so `vex history <Symbol>` runs in FST-lookup time. `--history-depth N` caps the walk at N newest commits (global, not per-file). |
-| `vex search <query> [--semantic] [--no-bm25] [--limit N] [--kind def,fn,…] [--visibility V] [--async-only] [--code-only] [--exclude-generated] [--why]` | Hybrid search: structural + BM25 + semantic (when `--semantic`). 3-way RRF fusion. Multi-value `--kind` (canonical names + meta-selectors `def`/`comment`/`test`/`ref`). Metadata post-filters narrow by signature keywords. **v1.20.0 (D4)**: per-result `signals` block now carries raw `bm25_score` + `semantic_cosine` alongside the rank ordinals so agents can read absolute relevance quality; `_meta.vex.dev/semantic_channel` reports `"not_requested"` / `"index_lacks_vectors"` when the semantic channel didn't run; `--code-only` drops hits in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` for code-intent queries; `--exclude-generated` drops machine-generated files (protobuf stubs, sqlc output, bindgen bindings, ORM schemas), recognised from the generator's header banner — useful on repos that check in generated code, and a heuristic that under-reports rather than hiding hand-written code (see [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) §10.2). `--why` appends a JSON trace to stderr. **v1.15.0 search-drift hint**: when the query is identifier-shaped (`compile_query`, `Foo`, `_internal`) and the structural FST finds zero matches, vex prints a one-line stderr hint pointing at `vex check` / `vex show` / `vex usages --strict` — the typical "imported-from-dependency" case where BM25 would otherwise surface callers as if they were the definition. See [`docs/COOKBOOK.md`](docs/COOKBOOK.md) FAQ. |
+| `vex search <query> [--exact\|--semantic] [--no-bm25] [--limit N] [--kind def,fn,…] [--visibility V] [--async-only] [--code-only] [--exclude-generated] [--why]` | Use `--exact` for case-insensitive, complete symbol names only. Otherwise, hybrid search: structural + BM25 + semantic (when `--semantic`). 3-way RRF fusion. Multi-value `--kind` (canonical names + meta-selectors `def`/`comment`/`test`/`ref`). Metadata post-filters narrow by signature keywords. **v1.20.0 (D4)**: per-result `signals` block now carries raw `bm25_score` + `semantic_cosine` alongside the rank ordinals so agents can read absolute relevance quality; `_meta.vex.dev/semantic_channel` reports `"not_requested"` / `"index_lacks_vectors"` when the semantic channel didn't run; `--code-only` drops hits in `*.md`/`*.markdown`/`*.txt`/`*.rst`/`*.adoc` for code-intent queries; `--exclude-generated` drops machine-generated files (protobuf stubs, sqlc output, bindgen bindings, ORM schemas), recognised from the generator's header banner — useful on repos that check in generated code, and a heuristic that under-reports rather than hiding hand-written code (see [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) §10.2). `--why` appends a JSON trace to stderr. **v1.15.0 search-drift hint**: when the query is identifier-shaped (`compile_query`, `Foo`, `_internal`) and the structural FST finds zero matches, vex prints a one-line stderr hint pointing at `vex check` / `vex show` / `vex usages --strict` — the typical "imported-from-dependency" case where BM25 would otherwise surface callers as if they were the definition. See [`docs/COOKBOOK.md`](docs/COOKBOOK.md) FAQ. |
 | `vex show <symbol> [--limit N] [--context N] [--kind fn] [--visibility V] [--async-only] [--signature-only \| --head N \| --no-body]` | Extract symbol body from source (saves tokens vs full file read). Same metadata + kind filters as `search`. Smart truncation flags (since v1.9) — `--signature-only` keeps only the declaration line, `--head N` keeps the first N body lines, `--no-body` returns signature + docstring only. Mutually exclusive. |
 | `vex similar <name> [--limit N] [--min-score T] [--explain]` | Find symbols semantically close to an existing one (HNSW nearest neighbors). `--explain` adds identifier-Jaccard + truncated unified diff per match. `--min-score` is an alias for `--threshold`. |
 | `vex duplicates [--min-score T] [--min-body-lines N] [--explain]` | List near-duplicate symbol pairs by embedding similarity. `--explain` shows what's actually different between the bodies. |
@@ -565,6 +565,9 @@ Without `--strict` `vex usages` still works for every supported
 language via the legacy refs FST; `--strict` simply trades recall
 breadth for precision on the eight binder languages. v3 / v4 indexes
 predating the binder bail with a "re-run `vex index`" message.
+On v9 indexes, a binder-supported definition with no resolved references
+returns an empty result even when the entire index has zero edges. This
+does not rule out dynamic dispatch or unresolved imports.
 
 ### Structural Patterns (`vex pattern`)
 
@@ -795,7 +798,7 @@ invisible by construction. The headline gaps:
   decorators (Phase 14.6); Rust `#[derive(...)]` is intentionally
   filtered.
 - **`vex usages` quality depends on language.** Rust / TypeScript /
-  Python / C# / C++ get `--strict` (binder-resolved refs from the
+  Python / C# / C++ / Go / Java / Kotlin get `--strict` (binder-resolved refs from the
   v5 `reference_edges` section, Phase 11.1). Other languages use a
   line-based identifier scan with a higher false-positive rate.
 - **Dynamic dispatch is invisible.** String-resolved factories
@@ -874,13 +877,13 @@ claude mcp add --scope user --transport stdio vex -- vex-mcp
 
 Restart the client and check `codex mcp get vex`, `gemini mcp list`, or `claude mcp get vex`. Ask the agent to call `capabilities`, then `status` with the absolute `project_root` of your repository. For a first semantic index, call `index` with `{"project_root":"/absolute/path/to/repo","semantic":true}`. Both `index` and `update` require `project_root`.
 
-For other calls, `project_root` overrides `VEX_ROOT`, which defaults to the server's working directory. Leave `VEX_ROOT` unset for general use. To default to one checkout instead, run `vex mcp install --agent codex-cli` or `vex mcp install --agent claude-code` there. Gemini CLI uses its own command above, not `vex mcp install`. See the [client configs](integrations/README.md) for absolute executable paths and troubleshooting.
+For other calls, `project_root` overrides `VEX_ROOT`, which defaults to the server's working directory. Leave `VEX_ROOT` unset for general use. To default to one checkout instead, run `vex mcp install --agent codex-cli`, `--agent gemini-cli` or `--agent claude-code` there. See the [client configs](integrations/README.md) for absolute executable paths and troubleshooting.
 
 `VEX_DEVICE` (v1.16.0) picks the GPU execution provider when the binary was built with `gpu-cuda` / `gpu-directml` / `gpu-coreml` — relevant when an MCP-driven `index` / `update` call rebuilds semantic embeddings on a large repo (51× CUDA / 29× DirectML over CPU on MiniLM-L6). `auto` is safe on CPU-only builds (degrades silently). Run `vex gpu` once to confirm the EP actually engages.
 
 **MCP Tools (28):**
 - `search` — 3-way hybrid (structural + BM25 + semantic); accepts `filter_path` / `include` / `exclude` / `kind` / `context_path` / `no_bm25` / `why` / metadata filters / diff-scope (`since` / `since_branched` / `changed_only`)
-- `find_symbol` — ranked name lookup; use `check` for exact existence and `show` for definitions
+- `find_symbol` — up to 10 complete-name matches (case-insensitive); use `search` for partial names and `show` for bodies
 - `find_similar` — ranked search with the semantic channel enabled, limited to 10 hits
 - `similar` — nearest neighbors of an existing symbol (`explain` adds Jaccard + diff); diff-scope
 - `duplicates` — near-duplicate symbol pairs (`explain` shows what differs); diff-scope
@@ -919,13 +922,11 @@ The schemas follow a canonical vocabulary (`query` / `symbol` / `symbols` / `pat
 **One-line setup (v1.15.0+)**:
 
 ```bash
-vex mcp install --agent cursor       # or any of: claude-code, codex-cli, windsurf, cline, continue, zed
+vex mcp install --agent cursor       # or any of: claude-code, codex-cli, gemini-cli, windsurf, cline, continue, zed
 vex mcp install --agent all          # fan out across every supported agent
 ```
 
-Check the [installer caveats](integrations/README.md#built-in-installer-fixed-default-root) before using an existing config: custom server settings can be replaced and dry runs can print sensitive values.
-
-The installer sets `VEX_ROOT` to the current directory unless you supply `--project-root`. For supported file-based clients it merges a `vex` entry; for Claude Code it invokes `claude mcp add`. `vex mcp list` and `vex mcp uninstall --agent <id>` cover the built-in clients only, not Gemini CLI.
+The [built-in installer](integrations/README.md#built-in-installer-fixed-default-root) sets `VEX_ROOT` to the current directory unless you supply `--project-root`. It skips existing server names unless you pass `--force`. Preview just the proposed entry with `--dry-run` (for Claude Code, the commands it would run). Use `vex mcp list` to check registrations and `vex mcp uninstall --agent <id>` to remove one.
 
 Copy-pasteable snippets for the most common ones live under [`integrations/`](integrations/):
 

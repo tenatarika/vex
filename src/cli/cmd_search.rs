@@ -35,6 +35,7 @@ struct SearchReq<'a> {
     kind: &'a [String],
     context_path: Option<&'a str>,
     no_bm25: bool,
+    exact: bool,
     code_only: bool,
     exclude_generated: bool,
     meta: &'a MetadataArgs,
@@ -112,6 +113,7 @@ pub(crate) fn search(
     auto_update: bool,
     no_stale_check: bool,
     no_bm25: bool,
+    exact: bool,
     code_only: bool,
     exclude_generated: bool,
     meta: MetadataArgs,
@@ -120,7 +122,7 @@ pub(crate) fn search(
     diff: DiffFilterArgs,
     workspace: bool,
 ) -> Result<()> {
-    let semantic = resolve_semantic(semantic, no_semantic, ctx.cfg);
+    let semantic = !exact && resolve_semantic(semantic, no_semantic, ctx.cfg);
     let req = SearchReq {
         query: &query,
         limit,
@@ -128,7 +130,8 @@ pub(crate) fn search(
         filter_path: filter_path.as_deref(),
         kind: &kind,
         context_path: context_path.as_deref(),
-        no_bm25,
+        no_bm25: no_bm25 || exact,
+        exact,
         code_only,
         exclude_generated,
         meta: &meta,
@@ -335,7 +338,11 @@ fn produce_results(
         limit
     };
 
-    let structural_results = structural::search_with_fuzzy(&reader, query, fetch_limit);
+    let structural_results = if req.exact {
+        structural::search_exact(&reader, query)
+    } else {
+        structural::search_with_fuzzy(&reader, query, fetch_limit)
+    };
 
     // v1.17 — search-drift hint. When the query is identifier-shaped
     // (a single bare symbol name, no spaces / punctuation) AND the
@@ -352,7 +359,7 @@ fn produce_results(
     // (set by the caller) — that path is NOT gated by `emit_diagnostics`,
     // because MCP agents / `--format json` consumers never see stderr and are
     // exactly who the hint is for (PROTOCOL-EVOLUTION §4).
-    let drifted = structural_results.is_empty() && is_identifier_shaped(query);
+    let drifted = !req.exact && structural_results.is_empty() && is_identifier_shaped(query);
     if emit_diagnostics && drifted {
         eprintln!("hint: {}", search_drift_message(query));
     }

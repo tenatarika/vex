@@ -2,6 +2,25 @@ use crate::index::symbols::SymbolKind;
 use crate::search::{MatchType, SearchResult};
 use crate::store::reader::IndexReader;
 
+/// Match the complete name before ranking or limiting. An FST key can
+/// also be a CamelCase token of an unrelated definition.
+pub fn search_exact(reader: &IndexReader, query: &str) -> Vec<SearchResult> {
+    let lower = query.to_lowercase();
+    let matches = |&idx: &u32| {
+        reader
+            .symbol(idx as usize)
+            .is_some_and(|rec| reader.read_string(rec.name_offset).to_lowercase() == lower)
+    };
+    let indices: Vec<_> = if let Some(fst) = reader.symbol_fst_reader() {
+        fst.find(query).into_iter().filter(matches).collect()
+    } else {
+        (0..reader.symbol_count() as u32).filter(matches).collect()
+    };
+    let mut results = indices_to_results(reader, &indices, MatchType::Structural);
+    results.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    results
+}
+
 /// Search with fuzzy fallback: exact → prefix → Levenshtein.
 /// Returns results tagged with MatchType::Fuzzy when fuzzy matching was used.
 pub fn search_with_fuzzy(reader: &IndexReader, query: &str, limit: usize) -> Vec<SearchResult> {

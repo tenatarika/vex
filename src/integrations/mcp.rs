@@ -1,6 +1,6 @@
 //! `vex mcp install` core — agent-handler trait + shared JSON/TOML
-//! merge primitives + the seven concrete handlers vex ships (Claude
-//! Code / Cursor / Codex CLI / Windsurf / Cline / Continue.dev / Zed).
+//! merge primitives + the concrete handlers vex ships (Claude
+//! Code / Cursor / Codex CLI / Gemini CLI / Windsurf / Cline / Continue.dev / Zed).
 //!
 //! Claude Code is the exception to everything below: its handler (in
 //! [`super::mcp_claude_code`]) shells out to `claude mcp add|remove|get`
@@ -9,8 +9,8 @@
 //! The configurator is **idempotent** and **format-respectful**: every
 //! file-based handler reads the agent's existing config (if any), merges a single
 //! `vex` server entry without disturbing siblings, and writes back
-//! atomically (`.tmp` + rename). When the entry already matches the
-//! intended shape the handler returns [`InstallOutcome::AlreadyExists`]
+//! atomically (`.tmp` + rename). When the name already exists and `--force` is
+//! absent the handler returns [`InstallOutcome::AlreadyExists`]
 //! instead of touching the file at all.
 //!
 //! Comments and exotic formatting in the user's existing config are
@@ -61,12 +61,11 @@ pub struct InstallContext {
 pub enum InstallOutcome {
     /// File was created or modified to add the entry.
     Installed { config_path: PathBuf },
-    /// Entry was already present and matched the intended shape.
+    /// An entry with this name exists and `--force` was not set.
     /// Idempotent — re-running the command is safe and a no-op.
     AlreadyExists { config_path: PathBuf },
     /// `dry_run=true` was set; this is what *would* have been written.
-    /// `preview` is the post-merge serialized form so the user can
-    /// diff against their existing config before committing.
+    /// `preview` contains only the proposed entry, never existing settings.
     WouldInstall {
         config_path: PathBuf,
         preview: String,
@@ -165,6 +164,7 @@ pub fn known_agents() -> Vec<Box<dyn McpAgentHandler>> {
         Box::new(ClaudeCodeHandler),
         Box::new(CursorHandler),
         Box::new(CodexCliHandler),
+        Box::new(GeminiCliHandler),
         Box::new(WindsurfHandler),
         Box::new(ClineHandler),
         Box::new(ContinueDevHandler),
@@ -190,6 +190,12 @@ pub(crate) fn home_dir() -> Result<PathBuf> {
     std::env::var(var)
         .map(PathBuf::from)
         .with_context(|| format!("environment variable {var} not set"))
+}
+
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Write `contents` to `dest` atomically: first to a sibling `.tmp`
@@ -228,7 +234,7 @@ pub(crate) fn atomic_write(dest: &Path, contents: &str) -> Result<()> {
 }
 
 // ────────────────────────────────────────────────────────────────────
-// JSON merge primitives (shared across Cursor / Cline / Windsurf / Zed)
+// JSON merge primitives (Cursor / Gemini CLI / Cline / Windsurf / Zed)
 // ────────────────────────────────────────────────────────────────────
 
 /// Per-agent quirks for the JSON merge path. Each JSON-format handler
@@ -260,28 +266,23 @@ pub(crate) fn install_json(
         .as_object_mut()
         .with_context(|| format!("`{}` is not a JSON object", profile.root_key))?;
 
-    let desired = build_json_entry(profile, ctx);
-
-    if let Some(existing) = servers.get(&ctx.server_name) {
-        if existing == &desired && !ctx.force {
-            return Ok(InstallOutcome::AlreadyExists {
-                config_path: config_path.to_path_buf(),
-            });
-        }
-        // Differs (or --force) → overwrite below.
-    }
-
-    servers.insert(ctx.server_name.clone(), desired);
-
-    let rendered = serde_json::to_string_pretty(&root)? + "\n";
-
-    if ctx.dry_run {
-        return Ok(InstallOutcome::WouldInstall {
+    if !ctx.force && servers.contains_key(&ctx.server_name) {
+        return Ok(InstallOutcome::AlreadyExists {
             config_path: config_path.to_path_buf(),
-            preview: rendered,
         });
     }
 
+    let desired = build_json_entry(profile, ctx);
+    if ctx.dry_run {
+        let preview = serde_json::json!({ (profile.root_key): { (&ctx.server_name): desired } });
+        return Ok(InstallOutcome::WouldInstall {
+            config_path: config_path.to_path_buf(),
+            preview: serde_json::to_string_pretty(&preview)?,
+        });
+    }
+
+    servers.insert(ctx.server_name.clone(), desired);
+    let rendered = serde_json::to_string_pretty(&root)? + "\n";
     atomic_write(config_path, &rendered)?;
     Ok(InstallOutcome::Installed {
         config_path: config_path.to_path_buf(),
@@ -399,27 +400,27 @@ pub(crate) fn install_toml(config_path: &Path, ctx: &InstallContext) -> Result<I
         .as_table_mut()
         .context("`mcp_servers` is not a TOML table")?;
 
-    let desired = build_toml_entry(ctx);
+    if !ctx.force && mcp_servers.contains_key(&ctx.server_name) {
+        return Ok(InstallOutcome::AlreadyExists {
+            config_path: config_path.to_path_buf(),
+        });
+    }
 
-    if let Some(existing) = mcp_servers.get(&ctx.server_name) {
-        if existing == &desired && !ctx.force {
-            return Ok(InstallOutcome::AlreadyExists {
-                config_path: config_path.to_path_buf(),
-            });
-        }
+    let desired = build_toml_entry(ctx);
+    if ctx.dry_run {
+        let mut preview = toml::Table::new();
+        let mut entry = toml::Table::new();
+        entry.insert(ctx.server_name.clone(), desired);
+        preview.insert("mcp_servers".into(), toml::Value::Table(entry));
+        return Ok(InstallOutcome::WouldInstall {
+            config_path: config_path.to_path_buf(),
+            preview: toml::to_string_pretty(&preview)?,
+        });
     }
 
     mcp_servers.insert(ctx.server_name.clone(), desired);
-
     let rendered = toml::to_string_pretty(&toml::Value::Table(doc))
         .context("serialize Codex config to TOML")?;
-
-    if ctx.dry_run {
-        return Ok(InstallOutcome::WouldInstall {
-            config_path: config_path.to_path_buf(),
-            preview: rendered,
-        });
-    }
     atomic_write(config_path, &rendered)?;
     Ok(InstallOutcome::Installed {
         config_path: config_path.to_path_buf(),
@@ -471,8 +472,14 @@ fn read_or_empty_toml_table(path: &Path) -> Result<toml::map::Map<String, toml::
     if trimmed.is_empty() {
         return Ok(toml::map::Map::new());
     }
-    let value: toml::Value =
-        toml::from_str(trimmed).with_context(|| format!("parse {} as TOML", path.display()))?;
+    let value: toml::Value = toml::from_str(trimmed).map_err(|e: toml::de::Error| {
+        // Displaying the parser error can quote entire lines containing credentials.
+        anyhow::anyhow!(
+            "parse {} as TOML (invalid syntax at byte {})",
+            path.display(),
+            e.span().map_or(0, |span| span.start)
+        )
+    })?;
     match value {
         toml::Value::Table(t) => Ok(t),
         _ => bail!("{} must be a TOML table at the top level", path.display()),
@@ -520,7 +527,7 @@ impl McpAgentHandler for CursorHandler {
 #[derive(Debug)]
 pub struct WindsurfHandler;
 
-const WINDSURF_PROFILE: JsonProfile = JsonProfile {
+const STDIO_PROFILE: JsonProfile = JsonProfile {
     root_key: "mcpServers",
     emit_type_stdio: false,
     emit_cline_extras: false,
@@ -540,13 +547,40 @@ impl McpAgentHandler for WindsurfHandler {
             .join("mcp_config.json"))
     }
     fn install(&self, ctx: &InstallContext) -> Result<InstallOutcome> {
-        install_json(&WINDSURF_PROFILE, &self.config_path()?, ctx)
+        install_json(&STDIO_PROFILE, &self.config_path()?, ctx)
     }
     fn uninstall(&self, server_name: &str) -> Result<UninstallOutcome> {
-        uninstall_json(&WINDSURF_PROFILE, &self.config_path()?, server_name)
+        uninstall_json(&STDIO_PROFILE, &self.config_path()?, server_name)
     }
     fn list_servers(&self) -> Result<Vec<String>> {
-        list_json(&WINDSURF_PROFILE, &self.config_path()?)
+        list_json(&STDIO_PROFILE, &self.config_path()?)
+    }
+}
+
+/// Gemini CLI treats GEMINI_CLI_HOME as the home directory, not the
+/// .gemini directory itself.
+#[derive(Debug)]
+pub struct GeminiCliHandler;
+
+impl McpAgentHandler for GeminiCliHandler {
+    fn id(&self) -> &'static str {
+        "gemini-cli"
+    }
+    fn display_name(&self) -> &'static str {
+        "Gemini CLI"
+    }
+    fn config_path(&self) -> Result<PathBuf> {
+        let home = env_dir("GEMINI_CLI_HOME").map_or_else(home_dir, Ok)?;
+        Ok(home.join(".gemini").join("settings.json"))
+    }
+    fn install(&self, ctx: &InstallContext) -> Result<InstallOutcome> {
+        install_json(&STDIO_PROFILE, &self.config_path()?, ctx)
+    }
+    fn uninstall(&self, server_name: &str) -> Result<UninstallOutcome> {
+        uninstall_json(&STDIO_PROFILE, &self.config_path()?, server_name)
+    }
+    fn list_servers(&self) -> Result<Vec<String>> {
+        list_json(&STDIO_PROFILE, &self.config_path()?)
     }
 }
 
@@ -598,7 +632,8 @@ impl McpAgentHandler for CodexCliHandler {
         "Codex CLI"
     }
     fn config_path(&self) -> Result<PathBuf> {
-        Ok(home_dir()?.join(".codex").join("config.toml"))
+        let dir = env_dir("CODEX_HOME").map_or_else(|| home_dir().map(|p| p.join(".codex")), Ok)?;
+        Ok(dir.join("config.toml"))
     }
     fn install(&self, ctx: &InstallContext) -> Result<InstallOutcome> {
         install_toml(&self.config_path()?, ctx)
@@ -769,7 +804,7 @@ mod tests {
         let cfg = tmp.path().join("mcp.json");
         let ctx = make_ctx("vex", tmp.path());
 
-        let out = install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        let out = install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
         assert!(matches!(out, InstallOutcome::Installed { .. }));
         assert!(cfg.exists());
 
@@ -801,7 +836,7 @@ mod tests {
         std::fs::write(&cfg, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
         let ctx = make_ctx("vex", tmp.path());
-        install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
 
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
@@ -824,10 +859,10 @@ mod tests {
         let cfg = tmp.path().join("mcp.json");
         let ctx = make_ctx("vex", tmp.path());
 
-        let first = install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        let first = install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
         assert!(matches!(first, InstallOutcome::Installed { .. }));
 
-        let second = install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        let second = install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
         assert!(
             matches!(second, InstallOutcome::AlreadyExists { .. }),
             "second install must be a no-op skip, got {second:?}"
@@ -840,14 +875,14 @@ mod tests {
         let cfg = tmp.path().join("mcp.json");
         let mut ctx = make_ctx("vex", tmp.path());
 
-        install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
 
         // Change the binary path; with force=true the entry must be
         // updated even though `server_name` is the same.
         ctx.binary_path = PathBuf::from("/new/vex-mcp");
         ctx.force = true;
 
-        let out = install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        let out = install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
         assert!(matches!(out, InstallOutcome::Installed { .. }));
 
         let v: serde_json::Value =
@@ -865,7 +900,7 @@ mod tests {
         let mut ctx = make_ctx("vex", tmp.path());
         ctx.dry_run = true;
 
-        let out = install_json(&WINDSURF_PROFILE, &cfg, &ctx).unwrap();
+        let out = install_json(&STDIO_PROFILE, &cfg, &ctx).unwrap();
         match out {
             InstallOutcome::WouldInstall { preview, .. } => {
                 assert!(preview.contains("\"vex\""));
@@ -1060,7 +1095,7 @@ key = "value"
         });
         std::fs::write(&cfg, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
-        let out = uninstall_json(&WINDSURF_PROFILE, &cfg, "vex").unwrap();
+        let out = uninstall_json(&STDIO_PROFILE, &cfg, "vex").unwrap();
         assert!(matches!(out, UninstallOutcome::Removed { .. }));
 
         let v: serde_json::Value =
@@ -1077,7 +1112,7 @@ key = "value"
     fn uninstall_json_on_missing_file_is_idempotent() {
         let tmp = TempDir::new().unwrap();
         let cfg = tmp.path().join("never-existed.json");
-        let out = uninstall_json(&WINDSURF_PROFILE, &cfg, "vex").unwrap();
+        let out = uninstall_json(&STDIO_PROFILE, &cfg, "vex").unwrap();
         assert!(matches!(out, UninstallOutcome::NotFound { .. }));
         assert!(!cfg.exists(), "uninstall must not create the file");
     }
@@ -1086,7 +1121,7 @@ key = "value"
     fn list_json_returns_empty_when_file_absent() {
         let tmp = TempDir::new().unwrap();
         let cfg = tmp.path().join("never-existed.json");
-        assert!(list_json(&WINDSURF_PROFILE, &cfg).unwrap().is_empty());
+        assert!(list_json(&STDIO_PROFILE, &cfg).unwrap().is_empty());
     }
 
     #[test]

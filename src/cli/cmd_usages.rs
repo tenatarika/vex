@@ -307,22 +307,20 @@ fn usages_from_reader(
         FstRefsChannel.run(&channel_ctx)?
     };
 
-    if !output.available {
-        let reason = if strict && has_dart_only_definition(reader, name) {
-            format!(
-                "no strict binder for Dart yet; use default `usages` for syntactic references to `{name}`."
-            )
-        } else if strict {
-            format!(
-                "--strict needs a v5 index with reference_edges (this index is v{} or has no resolved refs). Re-run `vex index` to rebuild.",
-                reader.header().version
-            )
-        } else {
-            "no refs in index — re-run `vex index` to rebuild".to_string()
-        };
+    // Current indexes elide the whole edge array when nothing resolved.
+    // Determine coverage for this name, not from unrelated edges. Keep this
+    // distinction local to usages: it must not relax impact's deletion verdict.
+    let unavailable_reason = if strict && output.pre_filter_count == 0 {
+        strict_empty_reason(reader, name, output.available)
+    } else if !output.available {
+        Some("no refs in index — re-run `vex index` to rebuild".to_string())
+    } else {
+        None
+    };
+    if unavailable_reason.is_some() {
         return Ok(UsagesOutcome {
             available: false,
-            unavailable_reason: Some(reason),
+            unavailable_reason,
             entries: Vec::new(),
             total: 0,
             hits_before_filter: 0,
@@ -393,26 +391,50 @@ fn usages_from_reader(
     })
 }
 
-fn has_dart_only_definition(reader: &IndexReader, name: &str) -> bool {
-    let Some(fst) = reader.symbol_fst_reader() else {
-        return false;
-    };
-    let (mut dart, mut other) = (false, false);
-    for idx in fst.find(name) {
-        let Some(symbol) = reader.symbol(idx as usize) else {
-            continue;
-        };
-        let language = Path::new(reader.read_string(symbol.file_offset))
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .and_then(Language::from_extension);
-        if language == Some(Language::Dart) {
-            dart = true;
-        } else {
-            other = true;
+/// None means the empty result is valid. For pre-v9 indexes, retain the
+/// old availability check rather than inferring historical binder coverage.
+fn strict_empty_reason(reader: &IndexReader, name: &str, has_edges: bool) -> Option<String> {
+    if reader.header().version < 9 {
+        return (!has_edges).then(|| format!(
+            "--strict needs an index with reference_edges (this index is v{}). Re-run `vex index` to rebuild.",
+            reader.header().version
+        ));
+    }
+    let lower = name.to_lowercase();
+    let mut bound = false;
+    let mut dart = false;
+    let mut unsupported = false;
+    if let Some(fst) = reader.symbol_fst_reader() {
+        for idx in fst.find(name) {
+            let Some(symbol) = reader.symbol(idx as usize) else {
+                unsupported = true;
+                continue;
+            };
+            if reader.read_string(symbol.name_offset).to_lowercase() != lower {
+                continue;
+            }
+            match Path::new(reader.read_string(symbol.file_offset))
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .and_then(Language::from_extension)
+            {
+                Some(Language::Dart) => dart = true,
+                Some(lang) if crate::parse::scope::has_binder(lang) => bound = true,
+                _ => unsupported = true,
+            }
         }
     }
-    dart && !other
+    if dart && !bound && !unsupported {
+        Some(format!(
+            "no strict binder for Dart yet; use default `usages` for syntactic references to `{name}`."
+        ))
+    } else if unsupported || dart || (!bound && !has_edges) {
+        Some(format!(
+            "--strict has no resolved references and cannot confirm binder coverage for `{name}`. Use default `usages` for syntactic references."
+        ))
+    } else {
+        None
+    }
 }
 
 /// Whether `reader`'s index defines a symbol named exactly `name`

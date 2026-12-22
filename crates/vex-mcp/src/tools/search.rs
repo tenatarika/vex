@@ -70,7 +70,12 @@ pub(crate) fn build_find_symbol(
 ) -> Result<(String, Vec<String>)> {
     let symbol = read_canonical_str(args, "symbol", "name", deprecated)?
         .ok_or_else(|| ParamError::missing("symbol"))?;
-    let mut extra = vec![symbol.to_string(), "--limit".into(), "10".into()];
+    let mut extra = vec![
+        symbol.to_string(),
+        "--exact".into(),
+        "--limit".into(),
+        "10".into(),
+    ];
     push_auto_update(&mut extra, args)?;
     push_no_stale_check(&mut extra, args)?;
     push_scope(&mut extra, args)?;

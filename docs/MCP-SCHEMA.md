@@ -51,13 +51,23 @@ Other fields (`limit`, `threshold`, `semantic`, `auto_update`, `explain`,
 `min_body_lines`, `project_root`, `strict`) are role-specific and were
 already consistent across tools.
 
+### `find_symbol`
+
+Uses `vex search --exact` to return up to 10 case-insensitive, complete-name
+matches after scope filters. An absent definition yields an empty array;
+partial tokens, callers and imports are not substitutes. Use `search` for
+ranked exploration. Upgrade the CLI and MCP server together.
+
 ### `strict` (v1.8+)
 
 The `usages` tool accepts `"strict": true` to opt into the v5 scope-
 binder-resolved reference edges. Default `false` keeps the legacy
 behaviour. When set on an index built before v1.8 (no
 `reference_edges` section), the call fails with a "re-run `vex index`"
-error rather than silently returning incomplete results.
+error rather than silently returning incomplete results. With a v9 index,
+a definition covered by the binder can return `results: []` even when
+the index has no resolved edges. An unavailable binder is not an empty
+result: retry without `strict` for syntactic references.
 
 ## Bundle modes (v1.9+)
 
