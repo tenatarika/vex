@@ -51,13 +51,36 @@ Other fields (`limit`, `threshold`, `semantic`, `auto_update`, `explain`,
 `min_body_lines`, `project_root`, `strict`) are role-specific and were
 already consistent across tools.
 
+### `find_symbol`
+
+Uses `vex search --exact` to return up to 10 case-insensitive, complete-name
+matches after scope filters. An absent definition yields an empty array;
+partial tokens, callers and imports are not substitutes. Use `search` for
+ranked exploration. Upgrade the CLI and MCP server together.
+
+For a rename, compare the name (including case), path and start line returned
+by `show` with the selected `find_symbol` result. If they differ, read the
+source at the selected location instead.
+Unlike `find_symbol`, `show` can return a prefix or fuzzy match.
+
+### `find_similar`
+
+Requests semantic ranking with a limit of 10. When the index has no
+vectors, lexical results are still available and the response reports
+`_meta["vex.dev/semantic_channel"]=index_lacks_vectors`.
+
 ### `strict` (v1.8+)
 
 The `usages` tool accepts `"strict": true` to opt into the v5 scope-
 binder-resolved reference edges. Default `false` keeps the legacy
 behaviour. When set on an index built before v1.8 (no
 `reference_edges` section), the call fails with a "re-run `vex index`"
-error rather than silently returning incomplete results.
+error rather than silently returning incomplete results. With a v9 index,
+a definition covered by the binder can return `results: []` even when
+the index has no resolved edges. A missing local definition or unsupported
+binder is unavailable, not an empty result: retry without `strict` for
+syntactic references. Workspace responses report this per member, separately
+from any name-resolved cross-repository hits.
 
 ## Bundle modes (v1.9+)
 
@@ -525,7 +548,7 @@ fields alongside the existing rank ordinals:
 - `semantic_cosine` (`f32`, optional) — raw cosine similarity from
   the pre-fusion semantic channel. `None` when this row did not
   appear in the semantic channel OR the channel did not run (see
-  `_meta.vex.dev/semantic_channel` for the reason).
+  `_meta["vex.dev/semantic_channel"]` for the reason).
 
 ### Per-result `result_kind` (v1.24.0, PROTOCOL-EVOLUTION §4)
 
@@ -546,7 +569,7 @@ that are still `neighbor`s. Feature-detect via
 `capabilities.structured_result_kind` (absent ⇒ unsupported). Omitted on
 non-search envelopes.
 
-### `_meta.vex.dev/semantic_channel` (D4)
+### `_meta["vex.dev/semantic_channel"]` (D4)
 
 New optional envelope field on `search` responses reporting WHY the
 semantic channel did NOT contribute. Absent (no key in `_meta`) when

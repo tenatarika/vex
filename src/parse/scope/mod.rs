@@ -289,6 +289,10 @@ fn binder_for(lang: Language) -> Option<&'static dyn ScopeBinder> {
     }
 }
 
+pub(crate) fn has_binder(lang: Language) -> bool {
+    binder_for(lang).is_some()
+}
+
 /// Self-parsing dispatch entry point. For languages without a binder we return
 /// `Ok(vec![])`, keeping the existing refs FST as the authoritative source for
 /// `vex usages` (no behavioural change) — and without paying a parse.

@@ -1,6 +1,5 @@
-//! AGENTS.md template — the community-convention instruction file that
-//! Cursor / Codex CLI / Aider / Cline / Windsurf and most non-Claude
-//! agents read as a fallback to their own per-tool config files.
+//! Shared project instructions for Codex and other AGENTS.md readers.
+//! Gemini CLI and Claude Code can import them from their own context files.
 //!
 //! Emitted by `vex init --agents-md`. The template is intentionally
 //! short — only the load-bearing "use vex for code lookup" rules and a
@@ -15,32 +14,32 @@
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
-/// Project-root AGENTS.md template. Kept generic — references
-/// `integrations/` and `vex mcp install` for MCP setup but otherwise
-/// makes no assumption about the host project's language or layout.
+/// Project-root AGENTS.md template, independent of language and layout.
 pub const DEFAULT_AGENTS_MD: &str = r#"# AGENTS.md
 
-Conventions for AI coding agents (Cursor / Codex CLI / Claude Code / Cline / Windsurf / Continue.dev / Zed / Aider / ...) working in this repository.
+Codex reads this file directly. To share these instructions with Gemini CLI or Claude Code,
+add `@./AGENTS.md` on its own line in the project's `GEMINI.md` or `CLAUDE.md`, respectively.
 
 ## Code Search — use `vex`
 
-This repository is indexed by [vex](https://github.com/tenatarika/vex). Prefer `vex` over `grep` / `Read` for code lookup — it is faster (~4ms typical), scope-aware, and avoids loading whole files into context.
+Use [vex](https://github.com/tenatarika/vex) from the project root for symbol lookup without loading whole files. Run `vex status` to check the index; build it with `vex index` if missing.
 
 | Task                                | Reach for                          |
 |-------------------------------------|------------------------------------|
-| Locate a specific symbol by name    | `vex check <Symbol>`               |
+| Check whether a symbol exists       | `vex check <Symbol>`               |
+| Locate exact definitions by name    | `vex search --exact <Symbol>`      |
 | Extract a specific function/class   | `vex show <Symbol>`                |
 | Find all references                 | `vex usages <Symbol> --strict`     |
-| Who calls / who do I call           | `vex callers <Name>` / `callees`   |
+| Who calls / who do I call           | `vex callers <Name>` / `vex callees <Name>` |
 | Fuzzy / multi-word keyword search   | `vex search "<phrase>"`            |
 | Regex content search                | `vex grep <pattern>`               |
 | AST pattern match                   | `vex pattern '<pat>' --lang <X>`   |
 | Symbol-level diff vs base           | `vex diff --base <trunk-ref>`      |
 | Near-duplicate / similar symbols    | `vex similar <Symbol>`             |
 
-**`vex check` vs `vex search`** is the most common mistake. `vex check <Symbol>` is the exact-name probe — fastest, returns a clean hit/miss with `path:line` and bypasses the ranker. `vex search <query>` is a ranked blend (FST + BM25 + semantic) that returns NEIGHBORS (callers / imports) when no symbol literally matches the query — great for "find me something about retries", wrong for "does `Foo` exist". v1.15.0 prints a stderr hint when an identifier-shaped `vex search` returns 0 FST hits.
+`vex check` reports existence, not locations. Before editing, compare the name, path and start line from `vex show` with the intended `vex search --exact` result; `show` may return a case variant, prefix or fuzzy match. Ranked `vex search` can return callers or imports even when no definition matches. For meaning-based search, build with `vex index --semantic` and query with `vex search "<phrase>" --semantic`.
 
-**`--strict`** is the load-bearing flag for refactor work on `vex usages` — it reads the persistent scope-binder reference edges and drops string-literal / comment / wrong-scope false hits. Cross-file imports resolved for Rust, TypeScript, Python, C#, C++ (other languages fall back to text-scan and signal it in the response).
+For refactors, `vex usages --strict` filters out unrelated text using scope information. An empty result means no resolved references. Cross-check with plain `vex usages` for unsupported languages, dynamic calls or unresolved imports.
 
 ## Re-indexing
 
@@ -50,14 +49,9 @@ This repository is indexed by [vex](https://github.com/tenatarika/vex). Prefer `
 
 ## MCP-capable agents
 
-For Claude Code / Cursor / Codex CLI / Windsurf / Cline / Continue.dev / Zed, the same surface is available via the `vex-mcp` server. One-line setup:
+If the `vex` server is available, use its tools directly: `check(symbols=["Foo"])`, `find_symbol(symbol="Foo")`, `show(symbols=["Foo"])`, `usages(symbol="Foo", strict=true)`, or `search(query="retry")`. Pass the absolute repository path as `project_root` when the working directory is uncertain; `index` and `update` require it.
 
-```bash
-vex mcp install --agent cursor       # or any of: claude-code, codex-cli, windsurf, cline, continue, zed
-vex mcp install --agent all          # configure every supported agent
-```
-
-`vex mcp install` is idempotent — re-running is a no-op skip. Use `--dry-run` to preview, `--force` to overwrite an existing entry. Manual config-file snippets live in [`integrations/`](https://github.com/tenatarika/vex/tree/main/integrations) for agents the auto-installer doesn't yet know.
+See [MCP setup for Codex, Gemini CLI, Claude Code and other clients](https://github.com/tenatarika/vex/tree/main/integrations). The CLI works without MCP.
 
 ## Further reading
 

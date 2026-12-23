@@ -1153,7 +1153,11 @@ fn usages_strict_workspace_no_owner_no_cross_repo() {
         &root.join("alpha").join("a.rs"),
         "pub fn alpha_thing() { mystery_absent_fn(); }\n",
     );
-    write(&root.join("beta").join("b.rs"), "pub fn beta_thing() {}\n");
+    // Only beta has resolved edges. Neither member owns the queried name.
+    write(
+        &root.join("beta").join("b.rs"),
+        "pub fn beta_thing() {}\nfn beta_caller() { beta_thing(); }\n",
+    );
     write(
         &root.join(".vex-workspace.toml"),
         "[[repo]]\npath = \"alpha\"\n\n[[repo]]\npath = \"beta\"\n",
@@ -1163,15 +1167,30 @@ fn usages_strict_workspace_no_owner_no_cross_repo() {
         .assert()
         .success();
 
-    let out = vex_in(root, &cache)
-        .args(["usages", "mystery_absent_fn", "--strict", "--workspace"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !stdout.contains("cross-repo →"),
-        "no member defines mystery_absent_fn — fallback must stay silent: {stdout}"
-    );
+    let result = vex_in(root, &cache)
+        .args([
+            "usages",
+            "mystery_absent_fn",
+            "--strict",
+            "--workspace",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .code(1);
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let repos = json["results"]["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 2);
+    for repo in repos {
+        assert!(
+            repo["unavailable"]
+                .as_str()
+                .unwrap()
+                .contains("no indexed definition"),
+            "{repo}"
+        );
+        assert!(repo.get("cross_repo_usages").is_none(), "{repo}");
+    }
 }
 
 /// Carry-forward: after a `vex update` that re-indexes beta because one of

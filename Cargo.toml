@@ -155,6 +155,9 @@ bloomfilter = "1.0"
 thiserror = "2.0"
 anyhow = "1.0"
 
+# Private, atomic client config replacement
+tempfile = "3.14"
+
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -218,7 +221,6 @@ gpu-directml = ["dep:ort", "ort/directml", "fastembed/directml"] # Windows — s
 gpu-cuda = ["dep:ort", "ort/cuda"] # NVIDIA — SOURCE BUILD ONLY (host CUDA 12/13 + cuDNN 9)
 
 [dev-dependencies]
-tempfile = "3.14"
 assert_cmd = "2.0"
 predicates = "3.1"
 insta = "1.41"

@@ -234,7 +234,7 @@ fn render_install(handler: &dyn McpAgentHandler, outcome: &InstallOutcome, ctx: 
         }
         InstallOutcome::AlreadyExists { config_path } => {
             println!(
-                "{name}: already configured at {} (use --force to overwrite)",
+                "{name}: `{server}` already exists at {} (use --force to overwrite)",
                 config_path.display()
             );
         }
@@ -242,7 +242,10 @@ fn render_install(handler: &dyn McpAgentHandler, outcome: &InstallOutcome, ctx: 
             config_path,
             preview,
         } => {
-            println!("{name}: --dry-run — would write {}:", config_path.display());
+            println!(
+                "{name}: --dry-run — would write this entry to {}:",
+                config_path.display()
+            );
             // Indent the preview so it's visually distinct in batch
             // output (`--agent all`).
             print_indented(preview.lines());
@@ -321,10 +324,7 @@ mod tests {
         let err = resolve_agents("definitely-not-real").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("unknown agent"));
-        // The error must surface the known list so users typing `--agent
-        // codex-cli` (which won't exist until the next commit) get an
-        // actionable hint without consulting docs.
-        assert!(msg.contains("claude-code") || msg.contains("cursor"));
+        assert!(msg.contains("codex-cli") && msg.contains("gemini-cli"));
     }
 
     #[test]

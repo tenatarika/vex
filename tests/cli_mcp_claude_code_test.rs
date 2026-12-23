@@ -168,6 +168,8 @@ impl Env {
         cmd.current_dir(self.project())
             .env("HOME", self.home())
             .env("USERPROFILE", self.home())
+            .env_remove("CODEX_HOME")
+            .env_remove("GEMINI_CLI_HOME")
             .env("VEX_CACHE_DIR", self.tmp.path().join("cache"))
             .env_remove("VEX_CLAUDE_BIN")
             .env("FAKE_CLAUDE_LOG", self.log())
@@ -525,6 +527,7 @@ fn install_all_continues_past_missing_claude() {
 
     let home = env.home();
     assert!(home.join(".cursor").join("mcp.json").exists());
+    assert!(home.join(".gemini").join("settings.json").exists());
     assert!(home.join(".codex").join("config.toml").exists());
     assert!(home
         .join(".config")
@@ -800,6 +803,7 @@ fn install_help_lists_every_agent_id() {
         "claude-code",
         "cursor",
         "codex-cli",
+        "gemini-cli",
         "windsurf",
         "cline",
         "continue",

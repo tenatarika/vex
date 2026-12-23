@@ -2,16 +2,18 @@
 
 End-to-end recipes for chaining vex's MCP tools to solve common code-navigation tasks. Each recipe shows the **tool sequence** an agent should run, **why this ordering**, and **how to phrase the request** so an agent picks the right chain without prompting nudges.
 
+Start with the [Codex, Gemini CLI and Claude Code setup guide](../integrations/README.md). These examples use bare tool names, not a particular client's prefix. When the server's working directory differs from the checkout, pass the absolute `project_root` on each call.
+
 All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) and the canonical v1.7+ vocabulary (`symbol` / `query` / `path` / `pattern` / `filter_path` / `include` / `exclude`); the CLI equivalents (`vex usages ... --strict`, `vex bundle ...`) are 1:1 with the same args. See [`docs/MCP-SCHEMA.md`](MCP-SCHEMA.md) for the canonical schema.
 
 ## Tool-selection cheat sheet
 
 | You want to…                                 | Reach for                                          | Not                                |
 | -------------------------------------------- | -------------------------------------------------- | ---------------------------------- |
-| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` or `check(symbols=["X"])` | `search` (ranked — surfaces neighbors when no local def), `grep`, `Read` |
-| Fuzzy / partial / signature snippet          | `search(query="X")`                                | `find_symbol` (exact only)         |
-| Search by meaning / description              | `find_similar(query="…description…")`              | `search` (lexical only)            |
-| Get the body of a known symbol               | `show(symbols=["X"])`                              | `Read` on the whole file           |
+| Locate a specific named symbol (exact name)  | `find_symbol(symbol="X")` for locations; `check(symbols=["X"])` for existence | `search` (ranked — surfaces neighbors when no local def), `grep`, whole-file reads |
+| Fuzzy / partial / signature snippet          | `search(query="X")`                                | `check` (exact only)         |
+| Search by meaning / description              | `find_similar(query="…description…")`              | `search` without `semantic=true`            |
+| Get the body of a known symbol               | `show(symbols=["X"])`                              | Reading the whole file           |
 | Find every reference to a symbol             | `usages(symbol="X", strict=true)`                  | `grep` (false hits in strings)     |
 | Find regex hits in source text               | `grep(pattern="…regex…")`                          | `usages` (symbol-only)             |
 | Find AST patterns                            | `pattern(pattern="…", lang="…")`                   | `grep` (no scope, no metavars)     |
@@ -26,6 +28,8 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 | One-shot PR-impact context                   | `bundle(mode="pr-impact", base="origin/main")`     | Reading every changed file         |
 | Follow a call across a **language boundary** | `grep(pattern="<shared route/topic/key>")` — see Recipe 6 | `usages` / `callers` (no cross-language edges exist) |
 
+**Semantic fallback:** `find_similar` asks for semantic ranking, but without embeddings it can still return lexical matches. Check `_meta["vex.dev/semantic_channel"]` for `index_lacks_vectors`; build with `semantic=true` for meaning-based ranking.
+
 **Guideline**: prefer one tool with the right args over many tool calls. `bundle` exists specifically to collapse 4-round-trip "show + callers + callees + similar" chains into one call.
 
 ## FAQ — `vex search Foo` returned the wrong things
@@ -37,22 +41,22 @@ All snippets use the MCP tool surface (`usages(...)`, `bundle(mode=..., ...)`) a
 - BM25: ranks up files where the name appears as a token — the callers + import statements.
 - Semantic: drifts to caller-shaped contexts whose embeddings are close to the query.
 
-This is by design — `vex search` is the **ranked-relevance** surface, not the **exact-lookup** surface. The output is correct given the inputs; the gap is in tool choice.
+By default `vex search` ranks related code. Use `vex search --exact compile_query` or MCP `find_symbol(symbol="compile_query")` for complete-name matches only.
 
 **Fix (in order of precision)**:
 1. **`vex check <name>`** — fastest existence probe (bloom prefilter, ~10 µs); answers "is this defined here?" yes/no.
-2. **`vex show <name>`** — extract definition body; returns nothing if undefined.
-3. **`vex usages <name> --strict`** — every reference site, scope-bound. Returns callers + imports when the name is external.
+2. **`vex search --exact <name>`** — verify the name and path, then use `vex show <name>` for the body. `show` can return prefix or fuzzy matches.
+3. **`vex usages <name> --strict`** — scope-bound references. For external names, also check plain `usages` and `grep`.
 4. **`vex outline <file>`** — list every symbol defined in one file when you suspect the symbol's location.
 5. **`vex search <query>`** — only when you want ranked relevance, not exact lookup.
 
 **Decision rule for agents**:
-- "Find the definition of X" → `check` → `show`
+- "Find the definition of X" → `find_symbol` → verify name and path → `show`
 - "Find all references to X" → `usages --strict`
 - "Find symbols similar to a known X" → `similar` (post-`show` on a known seed)
 - "Find code relevant to topic Y" → `search`
 
-`vex search` also emits a stderr hint (v1.15.0+) when the query is identifier-shaped AND structural FST returned zero — it explicitly suggests the precise-lookup tools above. The hint is non-fatal and doesn't appear in the JSON envelope.
+`vex search` also emits a stderr hint (v1.15.0+) when the query is identifier-shaped AND structural FST returned zero — it explicitly suggests the precise-lookup tools above. The hint also appears in JSON metadata. Exact mode skips it.
 
 ## Recipe 1 — Code archaeology
 
@@ -63,7 +67,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Tool sequence (present-state)**:
 
-1. `find_symbol(symbol="process_payment")` — confirm it exists and locate definition. Returns one or more matches if overloaded.
+1. `show(symbols=["process_payment"], signature_only=true, limit=10)` — locate definitions and compare overloads.
 2. `bundle(mode="symbol", symbol="process_payment", callers_max=10, callees_max=10, similar_max=5)` — one call returns the body, the top callers, the top callees, and semantically-similar symbols. Defaults give an LLM-sized context (~3-5k tokens).
 
 **Tool sequence (historical, v1.15.0+)**:
@@ -77,7 +81,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **When to deviate**:
 - If you only need the body (no relations or history), `show(symbols=["process_payment"], head=40)` is cheapest.
-- If the symbol is overloaded across files, follow up with `find_symbol` and disambiguate by `path`.
+- If the symbol is overloaded across files, use `show` with `filter_path` to narrow the results.
 - For a transitive reachability check (who eventually calls this), add `reachable(target="process_payment")` — but expect a wider set than `callers`.
 - If `history` returns empty but you know the symbol existed: try `--no-index` (forces the walker, which may have a different match policy) or check `vex status` for a `History: no` line meaning the section isn't built.
 - For symbols whose name has been **deleted** from HEAD: the indexed path finds them (NEW capability vs walker); the walker can't because its `git grep` probe runs at HEAD and finds nothing.
@@ -91,21 +95,25 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Tool sequence**:
 
-1. `find_symbol(symbol="OldName")` — confirm the symbol exists and you have the right one.
-2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (other languages fall back to text-scan and the response signals that).
+1. `find_symbol(symbol="OldName")` — choose the definition by spelling, case, path and line. If it is absent, stop. The lookup is case-insensitive.
+   - Inspect the body with `show(symbols=["OldName"], include=["src/example.py"])`, substituting the chosen path.
+   - Compare the returned name (including case), path and start line with the chosen definition. Even in one file, `show` can select a different case variant, prefix or fuzzy match. If they differ, read the source at the chosen line instead.
+2. `usages(symbol="OldName", strict=true)` — **`strict=true` is the load-bearing flag**. Text-scan `usages` (default) returns string-literal / comment / wrong-scope false hits; `strict=true` reads the persistent scope-binder reference edges so cross-file imports are resolved for Rust / TypeScript / Python / C# / C++ / Go / Java / Kotlin (for other languages, omit `strict`).
 3. For each unique caller file in the result set, optionally `show(symbols=["<caller_symbol>"], head=20)` — head-only views are usually enough to plan the rename.
-4. Apply the rename (`Edit` / your editor of choice).
-5. `usages(symbol="OldName", strict=true)` again — must return empty. If anything remains, either the binder couldn't resolve it (look at the response `signals`) or you missed a manual edit.
+4. Apply the rename in your editor.
+5. `usages(symbol="OldName")` and `grep` — check for stale references, including ones no longer bound after the rename.
 6. `usages(symbol="NewName", strict=true)` — should return the migrated set. Quick sanity check.
+
+**Empty vs unavailable:** on a v9 index, a binder-supported definition can have zero resolved references even when the entire index has no edges. An empty result is not proof of non-use. If the name has no indexed definition or binder coverage is unavailable, cross-check with plain `usages`, `grep` and `callers`.
 
 **Why this chain**:
 - Step 2 with `strict=true` is the difference between "I think I got them all" and "the binder says I got them all." On a 50k-LOC Rust crate, `--strict` typically drops 30-60% of text-scan false hits.
 - Step 5 is the verification gate. Skipping it is how stale references survive a rename.
-- The binder coverage matrix lives in [`README.md` → Type-aware refs (#type-aware-refs---strict)](../README.md#type-aware-refs---strict). For wildcard-form imports (Python `from x import *`, Rust `use foo::*`, C++ `using namespace`) `strict=true` falls back to text-scan; expect the response `signals` to flag this.
+- The binder coverage matrix lives in [`README.md` → Type-aware refs (#type-aware-refs---strict)](../README.md#type-aware-refs---strict). For wildcard-form imports (Python `from x import *`, Rust `use foo::*`, C++ `using namespace`) the binder can miss references; cross-check without `strict`.
 
 **Variants**:
 - For function signature changes (not just renames), follow up `callers("OldName")` and `show` each caller to inspect call sites for arity / type compatibility before applying the change.
-- For moves across modules, `find_symbol` after the move to confirm the new location is what you expect.
+- For moves across modules, use `find_symbol` after the move to confirm the new location.
 
 ## Recipe 3 — PR-impact analysis
 
@@ -140,7 +148,7 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 1. `duplicates(explain=true, threshold=0.85, limit=50)` — semantic near-duplicate symbol pairs across the repo. `explain=true` surfaces identifier-overlap (Jaccard) + a unified diff per pair, so you can tell at a glance whether the pair is a real dupe vs two methods that just share helpers. Default `threshold=0.9` (lower to 0.85 for a wider net); `limit` caps how many pairs come back (default 50).
 2. For each suspect from step 1, `usages(symbol="<name>", strict=true)` on both members of the pair. If one has zero callers, you've found a consolidation candidate (delete the unused one, retarget callers to the survivor).
-3. For "unused" candidates not surfaced by `duplicates`, the search shape is `find_symbol` + `usages` per suspect; the cheaper sweep is `search(query="…likely-stale-substring…")` to surface candidates first, then verify with `usages --strict`.
+3. For "unused" candidates not surfaced by `duplicates`, use `check` + `usages` per suspect; the cheaper sweep is `search(query="…likely-stale-substring…")` to surface candidates first, then verify with `usages --strict`.
 4. `callers(symbol="<suspect>")` — verification that the zero-usages result wasn't a false negative on the binder coverage matrix (dynamic dispatch / reflection / generated code can be invisible — see [`docs/LIMITATIONS.md`](LIMITATIONS.md)).
 
 **Why explain matters**: bare `duplicates` returns pairs; `explain=true` returns *why*. A reviewer looking at a 50-pair response can scan Jaccard scores + diffs in seconds; bare pairs require opening each file. The cost of `explain=true` is one extra Jaccard pass over the matched pairs, which dominates the wall-clock only on very large `top_n`.
@@ -154,7 +162,9 @@ This is by design — `vex search` is the **ranked-relevance** surface, not the 
 
 **Goal**: agent needs to navigate two repos at once (e.g., the API crate and the client SDK).
 
-**Approach**: run **two `vex-mcp` server entries** in the same agent config, one per repo. The MCP-side tool names collide unless you alias them, so the standard is one entry with `name: "vex-api"` and one with `name: "vex-client"`, each scoped via `VEX_ROOT`:
+**One global server**: call `search(query="handle_request", project_root="/repos/api")` and `search(query="send_request", project_root="/repos/client")`. This works with Codex, Gemini CLI and Claude Code without changing their configs.
+
+**Two named servers**: if you prefer distinct tool names, give each server a fixed `VEX_ROOT`. For example, in Gemini CLI's `settings.json`:
 
 ```jsonc
 {

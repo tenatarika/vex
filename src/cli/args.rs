@@ -386,6 +386,11 @@ pub enum Commands {
         #[arg(long)]
         no_stale_check: bool,
 
+        /// Match only complete symbol names (case-insensitive). Disable
+        /// prefix, fuzzy, BM25 and semantic matches, including config defaults.
+        #[arg(long, conflicts_with = "semantic")]
+        exact: bool,
+
         /// Disable BM25 channel (auto-on when the index has BM25 data)
         #[arg(long)]
         no_bm25: bool,
@@ -1521,7 +1526,7 @@ docs/GPU_SUPPORT.md §11 — heavy embedders / shared GPU only)."
     /// `uninstall` removes it; `list` shows current entries.
     /// `--agent all` fans out across every supported agent.
     ///
-    /// Supported agents: `claude-code`, `cursor`, `codex-cli`,
+    /// Supported agents: `claude-code`, `cursor`, `codex-cli`, `gemini-cli`,
     /// `windsurf`, `cline`, `continue`, `zed`. Claude Code is registered
     /// through its own CLI (`claude mcp add --scope user`); the others
     /// get their config file edited directly.
@@ -1673,10 +1678,9 @@ fn parse_server_name(s: &str) -> Result<String, String> {
 #[derive(Subcommand)]
 pub enum McpAction {
     /// Register the `vex-mcp` server entry in the agent's MCP config.
-    /// Idempotent: skips writes when an entry already matches the
-    /// intended shape unless `--force` is set.
+    /// Skips existing names unless `--force` is set.
     Install {
-        /// Target agent: `claude-code`, `cursor`, `codex-cli`,
+        /// Target agent: `claude-code`, `cursor`, `codex-cli`, `gemini-cli`,
         /// `windsurf`, `cline`, `continue`, `zed`, or `all` for every
         /// one of them. `claude-code` runs `claude mcp add --scope user`
         /// (needs `claude` on PATH; otherwise the command is printed for
@@ -1701,7 +1705,7 @@ pub enum McpAction {
         #[arg(long, value_name = "PATH")]
         project_root: Option<PathBuf>,
 
-        /// Don't touch any files — print what *would* be written (for
+        /// Preview only the proposed entry without writing files (for
         /// `claude-code`: the exact `claude mcp` commands, none run).
         #[arg(long)]
         dry_run: bool,
@@ -1717,7 +1721,7 @@ pub enum McpAction {
     /// Remove the named server entry from the agent's MCP config.
     /// Idempotent: no error if the entry was already absent.
     Uninstall {
-        /// Target agent: `claude-code`, `cursor`, `codex-cli`,
+        /// Target agent: `claude-code`, `cursor`, `codex-cli`, `gemini-cli`,
         /// `windsurf`, `cline`, `continue`, `zed`, or `all`.
         /// `claude-code` runs `claude mcp remove --scope user`.
         #[arg(long, value_name = "ID")]
@@ -1731,7 +1735,7 @@ pub enum McpAction {
     /// Print the MCP server entries currently configured for one
     /// agent (with `--agent <id>`) or all supported agents (default).
     List {
-        /// Agent to inspect (`claude-code`, `cursor`, `codex-cli`,
+        /// Agent to inspect (`claude-code`, `cursor`, `codex-cli`, `gemini-cli`,
         /// `windsurf`, `cline`, `continue`, `zed`, or `all`). Omit for
         /// all. `claude-code` reports via `claude mcp get vex`.
         #[arg(long, value_name = "ID")]

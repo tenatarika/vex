@@ -424,6 +424,10 @@ mod tests {
         let repo = tmp.path().join("repo");
         let wc = tmp.path().join("wc");
         run_in(tmp.path(), "svnadmin", &["create", repo.to_str().unwrap()]);
+        // A drive letter belongs in the path (file:///C:/...), not the host.
+        #[cfg(windows)]
+        let url = format!("file:///{}", repo.display().to_string().replace('\\', "/"));
+        #[cfg(not(windows))]
         let url = format!("file://{}", repo.display());
         run_in(tmp.path(), "svn", &["-q", "co", &url, wc.to_str().unwrap()]);
 
@@ -456,12 +460,24 @@ mod tests {
         // Since(1): committed r1->HEAD (=r2) → a modified, c added.
         let mut since = SvnVcs.changed_paths(&wc, DiffScope::Since("1")).unwrap();
         since.sort();
-        assert_eq!(since, vec!["src/a.rs", "src/c.rs"]);
+        // The backend returns raw platform paths; ChangedPaths normalizes
+        // them later. Compare paths rather than requiring Unix separators.
+        assert_eq!(
+            since.iter().map(Path::new).collect::<Vec<_>>(),
+            [Path::new("src/a.rs"), Path::new("src/c.rs")]
+        );
 
         // ChangedOnly: working-tree modifications + untracked.
         let mut changed = SvnVcs.changed_paths(&wc, DiffScope::ChangedOnly).unwrap();
         changed.sort();
-        assert_eq!(changed, vec!["src/b.rs", "src/d.rs", "src/e.rs"]);
+        assert_eq!(
+            changed.iter().map(Path::new).collect::<Vec<_>>(),
+            [
+                Path::new("src/b.rs"),
+                Path::new("src/d.rs"),
+                Path::new("src/e.rs")
+            ]
+        );
 
         // SinceBranched: declined (Unsupported), not Failed, not empty.
         match SvnVcs.changed_paths(&wc, DiffScope::SinceBranched) {

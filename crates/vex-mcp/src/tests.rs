@@ -158,6 +158,16 @@ fn exclude_tests_exposed_on_exactly_the_scoped_tools() {
 }
 
 #[test]
+fn find_symbol_uses_exact_search_for_both_parameter_names() {
+    for args in [json!({"symbol":"Foo"}), json!({"name":"Foo"})] {
+        let built = build_command("find_symbol", &args, "/tmp/proj").unwrap();
+        assert!(built.extra_args.iter().any(|arg| arg == "--exact"));
+    }
+    let ranked = build_command("search", &json!({"query":"Foo"}), "/tmp/proj").unwrap();
+    assert!(!ranked.extra_args.iter().any(|arg| arg == "--exact"));
+}
+
+#[test]
 fn canonical_symbol_arg_works_on_renamed_tools() {
     // The v1.7 rename: `name` → `symbol` on the six call-graph /
     // resolution tools. Sending `symbol` is the new canonical form

@@ -107,29 +107,102 @@ fn no_strict_does_not_print_warning() {
 }
 
 #[test]
-fn strict_bails_when_index_has_no_ref_edges() {
-    // A project with no Rust files (only a stray Go file) → binder
-    // never runs → reference_edges section is empty → has_ref_edges()
-    // is false → `--strict` must bail with the rebuild message.
+fn strict_checks_python_definition_spelling_for_binder_coverage() {
     let tmp = TempDir::new().unwrap();
-    std::fs::write(tmp.path().join(".vex.toml"), "local_cache = true\n").unwrap();
-    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join(".vex.toml"), "local_cache = true\n").unwrap();
     std::fs::write(
-        tmp.path().join("src").join("a.go"),
-        "package main\nfunc payment_processor() {}\n",
+        dir.join("app.py"),
+        "def compute():\n    pass\n\ndef compute_value():\n    pass\n\ndef run_job():\n    compute()\n    compute_value()\n",
     )
     .unwrap();
-    vex_in(tmp.path()).args(["index"]).assert().success();
-
-    let assert = vex_in(tmp.path())
-        .args(["usages", "payment_processor", "--strict"])
+    vex_in(dir).arg("index").assert().success();
+    for query in ["compute", "Compute"] {
+        vex_in(dir)
+            .args(["usages", query, "--strict"])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(
+                "binder skips the indexed spelling `compute`",
+            ));
+    }
+    let result = vex_in(dir)
+        .args(["usages", "compute_value", "--strict", "--format", "json"])
         .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
-    assert!(
-        stderr.contains("--strict") && stderr.contains("Re-run `vex index`"),
-        "expected rebuild bail message for index without ref_edges, got: {stderr}"
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["results"],
+        serde_json::json!([{"path":"app.py","line":9}])
     );
+}
+
+#[test]
+fn strict_zero_edges_returns_empty_for_binder_languages() {
+    for (file, source) in [
+        ("a.go", "package main\nfunc payment_processor() {}\n"),
+        ("a.py", "def payment_processor():\n    return 42\n\ndef unrelated_handler():\n    return missing_dependency()\n"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join(".vex.toml"), "local_cache = true\n").unwrap();
+        std::fs::write(tmp.path().join(file), source).unwrap();
+        vex_in(tmp.path()).arg("index").assert().success();
+
+        let result = vex_in(tmp.path())
+            .args(["usages", "PAYMENT_PROCESSOR", "--strict", "--format", "json"])
+            .assert()
+            .code(1);
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(json["results"], serde_json::json!([]));
+        vex_in(tmp.path())
+            .args(["usages", "missing_dependency", "--strict"])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn external_symbol_stays_unavailable_with_unrelated_edges() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join(".vex.toml"), "local_cache = true\n").unwrap();
+    std::fs::write(
+        dir.join("app.py"),
+        "def run_job():\n    return missing_dependency()\n",
+    )
+    .unwrap();
+    for unrelated in [false, true] {
+        if unrelated {
+            std::fs::write(
+                dir.join("lib.rs"),
+                "pub fn payment_processor() {}\nfn caller_fn() { payment_processor(); }\n",
+            )
+            .unwrap();
+        }
+        vex_in(dir).arg("index").assert().success();
+        if unrelated {
+            vex_in(dir)
+                .args(["usages", "payment_processor", "--strict"])
+                .assert()
+                .success();
+        }
+        let result = vex_in(dir)
+            .args([
+                "usages",
+                "missing_dependency",
+                "--strict",
+                "--format",
+                "json",
+            ])
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(stderr.contains("no indexed definition"), "{stderr}");
+        vex_in(dir)
+            .args(["usages", "missing_dependency"])
+            .assert()
+            .success();
+    }
 }
 
 #[test]
@@ -149,6 +222,20 @@ fn strict_explains_dart_only_symbol_without_binder_edges() {
 }
 
 #[test]
+fn unrelated_edges_do_not_imply_coverage_for_dart() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::write(tmp.path().join("sample.dart"), "class DartWidget {}\n").unwrap();
+    write_project(tmp.path());
+    let result = vex_in(tmp.path())
+        .args(["usages", "DartWidget", "--strict"])
+        .assert()
+        .code(2);
+    assert!(
+        String::from_utf8_lossy(&result.get_output().stderr).contains("no strict binder for Dart")
+    );
+}
+
+#[test]
 fn strict_keeps_generic_unavailable_message_for_mixed_language_symbol() {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join(".vex.toml"), "local_cache = true\n").unwrap();
@@ -161,7 +248,10 @@ fn strict_keeps_generic_unavailable_message_for_mixed_language_symbol() {
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
-    assert!(stderr.contains("Re-run `vex index`"), "{stderr}");
+    assert!(
+        stderr.contains("cannot confirm binder coverage"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("indexed only in Dart files"), "{stderr}");
 }
 
