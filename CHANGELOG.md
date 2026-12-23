@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-23
+
 ### Added
 
 - `vex mcp install|list|uninstall --agent gemini-cli` manages Gemini CLI's
@@ -16,6 +18,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Preserve symlinked Codex and Gemini settings during MCP installation and removal.
+- Rank complete FST posting groups at the cutoff and count unique fuzzy candidates.
 - JSON and TOML MCP installers leave existing server names alone unless
   `--force` is set. Dry runs preview only the proposed entry. Codex
   install, list and uninstall now respect `CODEX_HOME`. File-based installers
@@ -4219,7 +4223,8 @@ Initial release.
 - Compact output format (`--format compact`) for LLM token efficiency
 - JSON output (`--format json`) for tool integration
 
-[Unreleased]: https://github.com/tenatarika/vex/compare/v1.28.0...HEAD
+[Unreleased]: https://github.com/tenatarika/vex/compare/v1.29.0...HEAD
+[1.29.0]: https://github.com/tenatarika/vex/compare/v1.28.0...v1.29.0
 [1.28.0]: https://github.com/tenatarika/vex/compare/v1.27.4...v1.28.0
 [1.27.4]: https://github.com/tenatarika/vex/compare/v1.27.3...v1.27.4
 [1.27.3]: https://github.com/tenatarika/vex/compare/v1.27.2...v1.27.3
