@@ -200,7 +200,7 @@ fn env_dir(var: &str) -> Option<PathBuf> {
 
 /// Pin a symlink's target before reading so a retargeted link cannot redirect
 /// the subsequent write to a different dotfile.
-fn json_config_target(path: &Path) -> Result<PathBuf> {
+fn config_target(path: &Path) -> Result<PathBuf> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_symlink() => path.canonicalize().with_context(|| {
             format!(
@@ -272,7 +272,7 @@ pub(crate) fn install_json(
     config_path: &Path,
     ctx: &InstallContext,
 ) -> Result<InstallOutcome> {
-    let target = json_config_target(config_path)?;
+    let target = config_target(config_path)?;
     let mut root = read_or_empty_json_object(&target)?;
 
     // Locate / create the root key holding server entries.
@@ -312,7 +312,7 @@ pub(crate) fn uninstall_json(
     config_path: &Path,
     server_name: &str,
 ) -> Result<UninstallOutcome> {
-    let target = json_config_target(config_path)?;
+    let target = config_target(config_path)?;
     let mut root = read_or_empty_json_object(&target)?;
     let removed = root
         .as_object_mut()
@@ -407,7 +407,8 @@ fn build_toml_entry(ctx: &InstallContext) -> toml::Value {
 }
 
 pub(crate) fn install_toml(config_path: &Path, ctx: &InstallContext) -> Result<InstallOutcome> {
-    let mut doc = read_or_empty_toml_table(config_path)?;
+    let target = config_target(config_path)?;
+    let mut doc = read_or_empty_toml_table(&target)?;
     let mcp_servers = doc
         .entry("mcp_servers".to_string())
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
@@ -435,19 +436,15 @@ pub(crate) fn install_toml(config_path: &Path, ctx: &InstallContext) -> Result<I
     mcp_servers.insert(ctx.server_name.clone(), desired);
     let rendered = toml::to_string_pretty(&toml::Value::Table(doc))
         .context("serialize Codex config to TOML")?;
-    atomic_write(config_path, &rendered)?;
+    atomic_write(&target, &rendered)?;
     Ok(InstallOutcome::Installed {
         config_path: config_path.to_path_buf(),
     })
 }
 
 pub(crate) fn uninstall_toml(config_path: &Path, server_name: &str) -> Result<UninstallOutcome> {
-    if !config_path.exists() {
-        return Ok(UninstallOutcome::NotFound {
-            config_path: config_path.to_path_buf(),
-        });
-    }
-    let mut doc = read_or_empty_toml_table(config_path)?;
+    let target = config_target(config_path)?;
+    let mut doc = read_or_empty_toml_table(&target)?;
     let removed = doc
         .get_mut("mcp_servers")
         .and_then(|v| v.as_table_mut())
@@ -459,7 +456,7 @@ pub(crate) fn uninstall_toml(config_path: &Path, server_name: &str) -> Result<Un
         });
     }
     let rendered = toml::to_string_pretty(&toml::Value::Table(doc))?;
-    atomic_write(config_path, &rendered)?;
+    atomic_write(&target, &rendered)?;
     Ok(UninstallOutcome::Removed {
         config_path: config_path.to_path_buf(),
     })

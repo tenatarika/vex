@@ -141,3 +141,28 @@ fn all_includes_both_clients_without_writing_on_preview() {
         .join("custom gemini/.gemini/settings.json")
         .exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_updates_the_symlink_target_in_a_custom_profile() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let profile = root.join("custom codex");
+    std::fs::create_dir(&profile).unwrap();
+    let target = root.join("dotfile.toml");
+    std::fs::write(&target, "model = 'demo'\n").unwrap();
+    let config = profile.join("config.toml");
+    let relative_target = Path::new("../dotfile.toml");
+    std::os::unix::fs::symlink(relative_target, &config).unwrap();
+
+    for action in ["install", "uninstall"] {
+        mcp(root, action, "codex-cli").assert().success();
+        assert_eq!(config.read_link().unwrap(), relative_target);
+        let saved: toml::Table = std::fs::read_to_string(&target).unwrap().parse().unwrap();
+        assert_eq!(saved["model"].as_str(), Some("demo"));
+        assert_eq!(
+            saved["mcp_servers"].get("vex").is_some(),
+            action == "install"
+        );
+    }
+}
